@@ -250,6 +250,11 @@ class AudioRecorder:
                     "temperature": "0.0",
                     "suppress_non_speech": "true"
                 }
+                if not is_commit:
+                    # Preview-only chunk: skip whisper.cpp's temperature fallback (up to
+                    # 5 re-decodes). whisper-server handles one request at a time, so a
+                    # slow preview would delay the final transcription after stop.
+                    data["temperature_inc"] = "0.0"
                 
                 base_prompt = getattr(self, 'custom_prompt', "")
                 

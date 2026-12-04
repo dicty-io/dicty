@@ -136,6 +136,26 @@ def start_server_async() -> None:
     threading.Thread(target=start_server, daemon=True, name="local-llm-async-warmup").start()
 
 
+def ensure_server_ready(timeout: float = 8.0) -> bool:
+    """Start llama-server if needed and wait until it answers /health.
+
+    Blocking; call it via asyncio.to_thread. start_server() returns as soon as a
+    process exists, which is too early when the recording-start warmup is still
+    loading the model, so this also waits for that warmup to finish.
+    """
+    touch_activity()
+    if is_server_running():
+        return True
+    if not start_server():
+        return False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if is_server_running():
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def _idle_watchdog() -> None:
     """Periodically terminates the local LLM if it has been inactive for IDLE_TIMEOUT_SECONDS."""
     while True:
