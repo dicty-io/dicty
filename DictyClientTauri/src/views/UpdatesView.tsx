@@ -151,7 +151,6 @@ export const UpdatesView: React.FC = () => {
       const reposToTry = [
         `https://api.github.com/repos/${targetRepo}/releases?per_page=30`,
         `https://api.github.com/repos/dicty-io/dicty/releases?per_page=30`,
-        `https://api.github.com/repos/vkazmin1/dicty/releases?per_page=30`,
       ];
 
       const ghHeaders: Record<string, string> = {

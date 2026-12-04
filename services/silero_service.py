@@ -12,13 +12,14 @@ import tempfile
 import threading
 import urllib.request
 import zipfile
+import hashlib
 from typing import Dict, Any, Optional, Tuple, List
 import numpy as np
 
 logger = logging.getLogger("dicty.silero")
 
 def get_ssl_context():
-    """Returns an SSL context with certifi or fallback to unverified if certificates are missing."""
+    """Returns a verifying SSL context, preferring the certifi CA bundle."""
     try:
         import certifi
         return ssl.create_default_context(cafile=certifi.where())
@@ -27,26 +28,16 @@ def get_ssl_context():
     try:
         return ssl.create_default_context()
     except Exception:
-        pass
-    try:
-        return ssl._create_unverified_context()
-    except Exception:
         return None
 
 def open_url_safe(req_or_url, timeout=30):
-    """Safely opens a URL with certificate fallback to ensure downloads never fail due to macOS CA bundle issues."""
+    """Opens a URL over verified TLS, using the certifi CA bundle when available."""
     ctx = get_ssl_context()
-    try:
-        if ctx is not None:
-            return urllib.request.urlopen(req_or_url, context=ctx, timeout=timeout)
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    except Exception as e:
-        # If certificate verify failed with the context, retry with unverified context
-        try:
-            unverified_ctx = ssl._create_unverified_context()
-            return urllib.request.urlopen(req_or_url, context=unverified_ctx, timeout=timeout)
-        except Exception:
-            raise e
+    # Certificates are always verified: these downloads include code (torch,
+    # pickled .pt models), so never fall back to an unverified connection.
+    if ctx is not None:
+        return urllib.request.urlopen(req_or_url, context=ctx, timeout=timeout)
+    return urllib.request.urlopen(req_or_url, timeout=timeout)
 
 from dicty_paths import get_user_data_dir
 
@@ -127,6 +118,7 @@ def get_torch_wheel_info() -> Dict[str, Any]:
                 return {
                     "filename": fn,
                     "url": f["url"],
+                    "sha256": (f.get("digests") or {}).get("sha256", ""),
                     "size": f.get("size", 125 * 1024 * 1024),
                     "version": ver
                 }
@@ -155,6 +147,17 @@ def download_and_install_torch_runtime(progress_callback=None) -> bool:
                 if progress_callback and total_size > 0:
                     pct = min(100.0, (downloaded / total_size) * 100.0)
                     progress_callback(pct, downloaded, total_size)
+
+        # The wheel is executable code: only use it if it matches PyPI's published SHA-256.
+        expected_sha256 = (wheel_info.get("sha256") or "").lower()
+        if not expected_sha256:
+            raise RuntimeError("PyPI did not publish a SHA-256 for the PyTorch wheel; refusing to install it.")
+        hasher = hashlib.sha256()
+        with open(temp_whl, "rb") as whl_f:
+            for block in iter(lambda: whl_f.read(1024 * 1024), b""):
+                hasher.update(block)
+        if hasher.hexdigest() != expected_sha256:
+            raise RuntimeError("Downloaded PyTorch wheel does not match PyPI's SHA-256; refusing to install it.")
 
         # Extract into a temporary unpack directory first so concurrent status checks
         # never attempt to import half-extracted torch modules

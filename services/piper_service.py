@@ -19,23 +19,18 @@ from typing import Dict, Any, Optional, Tuple, List
 logger = logging.getLogger("dicty.piper")
 
 def open_url_safe(req_or_url, timeout=30):
-    """Safely opens a URL with certificate fallback to ensure downloads never fail due to macOS CA bundle issues."""
+    """Opens a URL over verified TLS, using the certifi CA bundle when available."""
     ctx = None
     try:
         import certifi
         ctx = ssl.create_default_context(cafile=certifi.where())
     except Exception:
         pass
-    try:
-        if ctx is not None:
-            return urllib.request.urlopen(req_or_url, context=ctx, timeout=timeout)
-        return urllib.request.urlopen(req_or_url, timeout=timeout)
-    except Exception as e:
-        try:
-            unverified_ctx = ssl._create_unverified_context()
-            return urllib.request.urlopen(req_or_url, context=unverified_ctx, timeout=timeout)
-        except Exception:
-            raise e
+    # Certificates are always verified: never fall back to an unverified
+    # connection, or anyone on the network could swap the downloaded voices.
+    if ctx is not None:
+        return urllib.request.urlopen(req_or_url, context=ctx, timeout=timeout)
+    return urllib.request.urlopen(req_or_url, timeout=timeout)
 
 from dicty_paths import get_user_data_dir
 

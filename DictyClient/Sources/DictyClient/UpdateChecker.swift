@@ -142,10 +142,7 @@ class UpdateChecker: ObservableObject {
     private func checkDirectGitHub(manual: Bool) async {
         let githubUrls = [
             "https://api.github.com/repos/dicty-io/dicty/releases?per_page=30",
-            "https://api.github.com/repos/kazminv/dicty-releases/releases?per_page=30",
-            "https://api.github.com/repos/vkazmin1/dicty/releases?per_page=30",
-            "https://api.github.com/repos/dicty-io/dicty/releases/latest",
-            "https://api.github.com/repos/kazminv/dicty-releases/releases/latest"
+            "https://api.github.com/repos/dicty-io/dicty/releases/latest"
         ]
         
         for urlString in githubUrls {
