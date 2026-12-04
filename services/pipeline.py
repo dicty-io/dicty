@@ -960,10 +960,10 @@ async def process_transcription(
                         local_llm.start_installation()
 
                     if local_llm.is_installed():
-                        if not local_llm.is_server_running():
-                            print("[*] Starting local LLM server for offline formatting...")
-                            local_llm.start_server()
-                        if local_llm.is_server_running():
+                        # Off the event loop: starting / health-checking llama-server is
+                        # blocking and can take seconds right after an idle unload.
+                        local_ready = await asyncio.to_thread(local_llm.ensure_server_ready)
+                        if local_ready:
                             url = local_llm.COMPLETIONS_URL
                         elif llm_base_url:
                             url = llm_base_url if llm_base_url.endswith("/chat/completions") else (
