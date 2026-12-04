@@ -9,7 +9,6 @@ router = APIRouter()
 
 ALLOWED_UPDATE_REPOS = {
     "dicty-io/dicty",
-    "vkazmin1/dicty",
 }
 
 

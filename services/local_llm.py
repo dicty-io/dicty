@@ -17,6 +17,7 @@ import time
 import socket
 import json
 import tarfile
+import hashlib
 import platform
 import threading
 import subprocess
@@ -39,6 +40,12 @@ RUNNER_TAG = "b11840"
 RUNNER_URLS = {
     ("Darwin", "arm64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-macos-arm64.tar.gz",
     ("Darwin", "x86_64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-macos-x64.tar.gz",
+}
+# SHA-256 of the pinned runner tarballs (from the GitHub release asset digests).
+# The runner is an executable, so a download that does not match is discarded.
+RUNNER_SHA256 = {
+    ("Darwin", "arm64"): "f24acd73f63f6c54b02dcee483c6d30d71b7b732e216c9215a932268e5c7d6f4",
+    ("Darwin", "x86_64"): "7fa0ffca7a0966ab408779481ca6ddf4552ab51c606661dd9b43450db5fa2523",
 }
 
 # Multi-Model Catalog for On-Device SLM
@@ -589,8 +596,12 @@ def uninstall_addon() -> Dict[str, Any]:
     }
 
 
-def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, total_expected: int) -> bool:
-    """Streams file download with byte-level progress reporting."""
+def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, total_expected: int,
+                   expected_sha256: Optional[str] = None) -> bool:
+    """Streams file download with byte-level progress reporting.
+
+    When expected_sha256 is given, the file is only kept if its SHA-256 matches.
+    """
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
     temp_path = dest_path + ".tmp"
     if os.path.exists(temp_path):
@@ -599,6 +610,7 @@ def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, 
         except OSError:
             pass
 
+    hasher = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "Dicty/1.0"})
     with urllib.request.urlopen(req, timeout=30) as resp, open(temp_path, "wb") as out_file:
         content_len = resp.getheader("Content-Length")
@@ -615,6 +627,7 @@ def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, 
             if not chunk:
                 break
             out_file.write(chunk)
+            hasher.update(chunk)
             downloaded_for_file += len(chunk)
 
             current_total_downloaded = base_offset + downloaded_for_file
@@ -623,6 +636,13 @@ def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, 
                 _install_state["stage"] = stage_name
                 _install_state["downloaded_bytes"] = current_total_downloaded
                 _install_state["progress"] = progress
+
+    if expected_sha256 and hasher.hexdigest() != expected_sha256:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise RuntimeError(f"Checksum mismatch for {os.path.basename(dest_path)}; download discarded.")
 
     if os.path.exists(dest_path):
         os.remove(dest_path)
@@ -642,8 +662,10 @@ def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
         arch = platform.machine()
         key = (plat, arch)
         runner_url = RUNNER_URLS.get(key)
+        runner_sha256 = RUNNER_SHA256.get(key)
         if not runner_url and plat == "Darwin":
             runner_url = RUNNER_URLS.get(("Darwin", "arm64"))
+            runner_sha256 = RUNNER_SHA256.get(("Darwin", "arm64"))
 
         runner_size = 16_500_000
         model_size = model_info["size_bytes"]
@@ -672,7 +694,8 @@ def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
 
             tar_path = os.path.join(BIN_DIR, "llama_runner.tar.gz")
             print(f"[*] Downloading llama runner from {runner_url}...")
-            ok = _download_file(runner_url, tar_path, "downloading_runner", downloaded_accum, total_size)
+            ok = _download_file(runner_url, tar_path, "downloading_runner", downloaded_accum, total_size,
+                                expected_sha256=runner_sha256)
             if not ok:
                 raise RuntimeError("Download cancelled by user.")
 

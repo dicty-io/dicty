@@ -2,24 +2,21 @@ from fastapi import APIRouter
 from typing import Optional
 import asyncio
 import dictation_metrics
-import engine_auth
 import httpx
 import meeting_dialogue
 import os
 import shutil
-import tempfile
 import time
 import uuid
 import wave
 import numpy as np
-from services.paths import AUDIO_PATH, DATA_DIR, INPUT_DIR
-from fastapi import File, Form, UploadFile, WebSocket, WebSocketDisconnect
+from services.paths import AUDIO_PATH, INPUT_DIR
+from fastapi import File, Form, UploadFile
 from transcribe_service import TranscribeService
-from services.stores import VocabularyManager, history_manager, vocabulary_manager
+from services.stores import VocabularyManager, history_manager
 from services.pipeline import _is_cloud_provider
 from services.mode_requests import _resolve_mode_request
 from datetime import datetime
-from services.origins import is_origin_allowed
 from services.audio import mix_audio
 from services.state import (
     model_manager,
@@ -32,99 +29,6 @@ from services import pipeline
 
 router = APIRouter()
 
-
-@router.websocket("/ws/transcribe/tail")
-async def websocket_transcribe_tail(websocket: WebSocket):
-    origin = websocket.headers.get("origin")
-    sec_fetch_site = websocket.headers.get("sec-fetch-site")
-    if sec_fetch_site == "cross-site" or not is_origin_allowed(origin):
-        await websocket.close(code=1008, reason="Forbidden origin")
-        return
-    await websocket.accept(subprotocol=engine_auth.ws_accept_subprotocol(websocket))
-    
-    # Receive initial configuration with file path
-    data = await websocket.receive_json()
-    wav_path = data.get("file_path")
-    if not wav_path or not isinstance(wav_path, str) or wav_path.startswith("-"):
-        await websocket.send_json({"status": "error", "message": "Invalid file path"})
-        await websocket.close(code=1008, reason="Invalid file path")
-        return
-
-    # Accept only a plain filename (no path separators or traversal components)
-    requested_name = wav_path.strip()
-    safe_name = os.path.basename(requested_name)
-    if (
-        not safe_name
-        or safe_name != requested_name
-        or safe_name in (".", "..")
-        or "/" in requested_name
-        or "\\" in requested_name
-    ):
-        await websocket.send_json({"status": "error", "message": "Invalid file path"})
-        await websocket.close(code=1008, reason="Invalid file path")
-        return
-    
-    allowed_dirs = [
-        os.path.realpath(INPUT_DIR),
-        os.path.realpath(tempfile.gettempdir()),
-        os.path.realpath(DATA_DIR)
-    ]
-    resolved_candidate = None
-    for ad in allowed_dirs:
-        try:
-            with os.scandir(ad) as it:
-                for entry in it:
-                    if entry.is_file() and entry.name == safe_name:
-                        resolved_candidate = os.path.realpath(entry.path)
-                        break
-            if resolved_candidate:
-                break
-        except Exception:
-            continue
-
-    if not resolved_candidate:
-        await websocket.send_json({"status": "error", "message": "Access denied: file outside permitted directories or not found"})
-        await websocket.close(code=1008, reason="Access denied")
-        return
-
-    real_wav_path = resolved_candidate
-    ext = os.path.splitext(real_wav_path)[1].lower()
-    if ext not in [".wav", ".m4a", ".mp3", ".aac", ".flac", ".ogg", ".caf"]:
-        await websocket.send_json({"status": "error", "message": "Unsupported file format"})
-        await websocket.close(code=1008, reason="Unsupported file format")
-        return
-    
-    transcriber = TranscribeService()
-    transcriber.whisper_cpp_path = os.getenv("WHISPER_CPP_PATH")
-    transcriber.whisper_model_path = os.getenv("WHISPER_MODEL_PATH")
-    vocab_data = vocabulary_manager.get_all()
-    
-    try:
-        while True:
-            await asyncio.sleep(2.5) # Process every 2.5 seconds
-            if not os.path.exists(real_wav_path):
-                continue
-                
-            temp_wav = os.path.join(INPUT_DIR, f"live_{uuid.uuid4().hex}.wav")
-            import subprocess
-            
-            # Use ffmpeg to safely read the incomplete growing WAV file
-            cmd = ["ffmpeg", "-y", "-i", real_wav_path, "-ar", "16000", "-ac", "1", temp_wav]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            
-            if os.path.exists(temp_wav):
-                try:
-                    text = await transcriber.transcribe(temp_wav, vocab_data)
-                    if text and text.strip():
-                        await websocket.send_json({"status": "partial", "text": text.strip()})
-                except Exception as e:
-                    print(f"[!] Live tail transcription error: {e}")
-                finally:
-                    if os.path.exists(temp_wav):
-                        os.remove(temp_wav)
-                        
-    except WebSocketDisconnect:
-        print("[*] WebSocket tail disconnected.")
 
 @router.post("/transcribe")
 async def transcribe_uploaded_audio(

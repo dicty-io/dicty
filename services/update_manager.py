@@ -11,6 +11,7 @@ import ssl
 import re
 import urllib.parse
 import shlex
+import hashlib
 
 ALLOWED_UPDATE_HOSTS = {
     "github.com",
@@ -35,6 +36,85 @@ def is_safe_update_url(url: str) -> bool:
         return False
 
 GITHUB_REPO = os.environ.get("DICTY_RELEASE_REPO", "dicty-io/dicty")
+
+
+TRUSTED_RELEASE_REPOS = tuple(dict.fromkeys([GITHUB_REPO, "dicty-io/dicty"]))
+
+
+def _verified_ssl_context() -> ssl.SSLContext:
+    """TLS context that always verifies certificates.
+
+    Update metadata decides which installer gets executed, so it must never be
+    fetched over an unverified connection.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _parse_sha256_digest(digest) -> str:
+    """Return the hex SHA-256 from a GitHub asset digest ("sha256:<hex>"), or ""."""
+    if not isinstance(digest, str):
+        return ""
+    algo, _, value = digest.partition(":")
+    value = value.strip().lower()
+    if algo.strip().lower() != "sha256" or not re.fullmatch(r"[0-9a-f]{64}", value):
+        return ""
+    return value
+
+
+def _macos_team_id(path: str):
+    """Team ID of a signed macOS bundle, "" when ad-hoc signed, or None when
+    the signature could not be read (lookup failed or bundle unsigned)."""
+    try:
+        out = subprocess.run(
+            ["codesign", "-dv", "--verbose=2", path],
+            capture_output=True, text=True, timeout=20,
+        )
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    for line in (out.stderr or "").splitlines():
+        if line.startswith("TeamIdentifier="):
+            team = line.split("=", 1)[1].strip()
+            return "" if team.lower() == "not set" else team
+    return None
+
+
+def _running_macos_app_bundle() -> str:
+    """Path of the Dicty.app bundle this engine runs from, or "" when not bundled."""
+    path = os.path.realpath(sys.executable)
+    while path and path != os.path.dirname(path):
+        if path.endswith(".app"):
+            return path
+        path = os.path.dirname(path)
+    return ""
+
+
+def _windows_signature(path: str):
+    """(status, signer_thumbprint) of a file's Authenticode signature on Windows,
+    or None when PowerShell could not inspect the file."""
+    script = (
+        "$s = Get-AuthenticodeSignature -LiteralPath $env:DICTY_SIG_PATH; "
+        "Write-Output $s.Status; "
+        "if ($s.SignerCertificate) { Write-Output $s.SignerCertificate.Thumbprint }"
+    )
+    try:
+        env = dict(os.environ, DICTY_SIG_PATH=path)
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=30, env=env,
+        )
+        lines = [line.strip() for line in (out.stdout or "").splitlines() if line.strip()]
+        if out.returncode != 0 or not lines:
+            return None
+        thumb = lines[1].upper() if len(lines) > 1 else ""
+        return lines[0], thumb
+    except Exception:
+        return None
 
 def parse_semver(v_str: str):
     if not v_str:
@@ -71,6 +151,9 @@ class UpdateManager:
         self.is_updating = False
         self.last_error = None
         self._update_thread = None
+        # download_url -> {"name", "sha256"} for installer assets seen in verified
+        # release metadata. apply_update only installs assets from this map.
+        self._known_assets = {}
         
     def _download_report_hook(self, block_num, block_size, total_size):
         if total_size > 0:
@@ -104,6 +187,36 @@ class UpdateManager:
                     return a
         return None
 
+    def _resolve_trusted_asset(self, download_url: str, asset_name: str) -> str:
+        """Return the published SHA-256 of an installer from a trusted release repo.
+
+        The client may have found the URL itself, so the engine re-reads the
+        release metadata over verified TLS and only accepts an asset that is
+        published there under the same URL and name. Raises ValueError otherwise.
+        """
+        known = self._known_assets.get(download_url)
+        if known and known.get("name") == asset_name and known.get("sha256"):
+            return known["sha256"]
+
+        headers = {"User-Agent": "DictyApp/1.0", "Accept": "application/vnd.github.v3+json"}
+        for repo in TRUSTED_RELEASE_REPOS:
+            url = f"https://api.github.com/repos/{repo}/releases?per_page=30"
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=10.0, context=_verified_ssl_context()) as res:
+                    releases = json.loads(res.read().decode("utf-8"))
+            except Exception as e:
+                print(f"[!] Could not read releases of {repo} ({type(e).__name__}).")
+                continue
+            for rel in releases if isinstance(releases, list) else []:
+                for asset in rel.get("assets", []) or []:
+                    if asset.get("browser_download_url") == download_url and asset.get("name") == asset_name:
+                        sha256 = _parse_sha256_digest(asset.get("digest"))
+                        if not sha256:
+                            raise ValueError("The release has no SHA-256 digest for this installer; download it manually.")
+                        return sha256
+        raise ValueError("Installer is not published in an official Dicty release.")
+
     def check_for_updates(self, current_version: str, repo: str = None, token: str = None):
         # Reset progress and updating flag if no active download thread is running
         if not (self._update_thread and self._update_thread.is_alive()):
@@ -119,7 +232,6 @@ class UpdateManager:
             "https://api.github.com/repos/dicty-io/dicty/releases?per_page=30",
             f"https://api.github.com/repos/{target_repo}/releases/latest",
             "https://api.github.com/repos/dicty-io/dicty/releases/latest",
-            "https://api.github.com/repos/vkazmin1/dicty/releases/latest",
         ]
         
         headers = {
@@ -135,7 +247,7 @@ class UpdateManager:
         for url in urls:
             try:
                 req = urllib.request.Request(url, headers=headers)
-                ctx = ssl._create_unverified_context()
+                ctx = _verified_ssl_context()
                 with urllib.request.urlopen(req, timeout=6.0, context=ctx) as res:
                     if res.status in (200, 301, 302):
                         payload = json.loads(res.read().decode("utf-8"))
@@ -171,12 +283,11 @@ class UpdateManager:
         if not matching_release and not all_releases:
             tag_urls = [
                 f"https://api.github.com/repos/{target_repo}/tags",
-                "https://api.github.com/repos/vkazmin1/dicty/tags"
             ]
             for url in tag_urls:
                 try:
                     req = urllib.request.Request(url, headers=headers)
-                    ctx = ssl._create_unverified_context()
+                    ctx = _verified_ssl_context()
                     with urllib.request.urlopen(req, timeout=6.0, context=ctx) as res:
                         if res.status in (200, 301, 302):
                             tag_list = json.loads(res.read().decode("utf-8"))
@@ -215,6 +326,10 @@ class UpdateManager:
         try:
             # 1. Best match: an installer specifically for current operating system was found
             if matching_release and matching_asset:
+                self._known_assets[matching_asset.get("browser_download_url")] = {
+                    "name": matching_asset.get("name"),
+                    "sha256": _parse_sha256_digest(matching_asset.get("digest")),
+                }
                 latest_version = matching_release.get("tag_name", "").lstrip("vV")
                 has_update = parse_semver(latest_version) > parse_semver(current_version)
                 return {
@@ -314,6 +429,66 @@ class UpdateManager:
         self._update_thread.start()
         return True
 
+    def _verify_installer_signer(self, installer_path: str) -> str:
+        """Check the installer is validly signed by the same signer as this app.
+
+        Returns an error message, or "" when the installer may be run. When the
+        running app itself is unsigned or ad-hoc signed (local/dev builds) there is
+        no signer to compare against, and the SHA-256 check is the only guard.
+        """
+        if self.os_type == "Darwin":
+            if not installer_path.lower().endswith(".dmg"):
+                return ""
+            mount_dir = tempfile.mkdtemp(prefix="dicty_verify_")
+            try:
+                subprocess.run(
+                    ["hdiutil", "attach", installer_path, "-nobrowse", "-readonly",
+                     "-mountpoint", mount_dir, "-quiet"],
+                    check=True, timeout=120,
+                )
+            except Exception as e:
+                return f"Could not open the downloaded installer: {e}"
+            try:
+                new_app = os.path.join(mount_dir, "Dicty.app")
+                if not os.path.isdir(new_app):
+                    return "Downloaded installer does not contain Dicty.app."
+                check = subprocess.run(
+                    ["codesign", "--verify", "--deep", "--strict", new_app],
+                    capture_output=True, text=True, timeout=120,
+                )
+                if check.returncode != 0:
+                    return f"Downloaded Dicty.app has an invalid signature: {check.stderr.strip()}"
+                running_app = _running_macos_app_bundle()
+                expected_team = _macos_team_id(running_app) if running_app else ""
+                if expected_team is None:
+                    return "Could not read Dicty's own signature; update aborted."
+                if expected_team and _macos_team_id(new_app) != expected_team:
+                    return f"Downloaded Dicty.app is not signed by team {expected_team}; update aborted."
+                return ""
+            finally:
+                subprocess.run(["hdiutil", "detach", mount_dir, "-force"],
+                               capture_output=True, timeout=60)
+                try:
+                    os.rmdir(mount_dir)
+                except OSError:
+                    pass
+
+        if self.os_type == "Windows":
+            current = _windows_signature(os.path.realpath(sys.executable))
+            if current is None:
+                return "Could not read Dicty's own signature; update aborted."
+            current_status, current_thumb = current
+            if current_status != "Valid" or not current_thumb:
+                # Inspection succeeded and the running app is unsigned (dev build).
+                return ""
+            installer = _windows_signature(installer_path)
+            if installer is None:
+                return "Could not read the installer's signature; update aborted."
+            status, thumb = installer
+            if status != "Valid" or thumb != current_thumb:
+                return "Downloaded installer is not signed by the same publisher as Dicty; update aborted."
+        return ""
+
     def _run_apply_update(self, download_url: str, asset_name: str):
         my_pid = os.getpid()
         # Guard against cross-OS execution
@@ -334,6 +509,14 @@ class UpdateManager:
 
         if not is_safe_update_url(download_url):
             self.last_error = f"Untrusted update source URL: {download_url}"
+            self.is_updating = False
+            return
+
+        try:
+            expected_sha256 = self._resolve_trusted_asset(download_url, asset_name)
+        except ValueError as e:
+            self.last_error = str(e)
+            print(f"[!] Update refused: {e}")
             self.is_updating = False
             return
 
@@ -359,11 +542,8 @@ class UpdateManager:
         try:
             print(f"[*] Downloading update from {download_url} to {download_path}")
             req = urllib.request.Request(download_url, headers={"User-Agent": "DictyApp/1.0"})
-            try:
-                import certifi
-                ctx = ssl.create_default_context(cafile=certifi.where())
-            except Exception:
-                ctx = ssl.create_default_context()
+            ctx = _verified_ssl_context()
+            hasher = hashlib.sha256()
             with urllib.request.urlopen(req, timeout=180.0, context=ctx) as response, open(download_path, 'wb') as out_file:
                 total_size = int(response.info().get('Content-Length', -1))
                 downloaded = 0
@@ -373,17 +553,40 @@ class UpdateManager:
                     if not buffer:
                         break
                     downloaded += len(buffer)
+                    hasher.update(buffer)
                     out_file.write(buffer)
+                    # Stay below 100% until the installer is verified; clients
+                    # treat 100% as "about to relaunch".
                     if total_size > 0:
-                        self.download_progress = min(100.0, (downloaded / total_size) * 100.0)
+                        self.download_progress = min(99.0, (downloaded / total_size) * 100.0)
                     else:
                         # Fallback if Content-Length is missing: estimate 75MB
                         estimated_size = 75.0 * 1024 * 1024
                         self.download_progress = min(99.0, (downloaded / estimated_size) * 100.0)
             
-            self.download_progress = 100.0
+            if hasher.hexdigest() != expected_sha256:
+                try:
+                    os.remove(download_path)
+                except OSError:
+                    pass
+                self.last_error = "Downloaded installer does not match the published SHA-256; update aborted."
+                print(f"[!] {self.last_error}")
+                return False
+
             time.sleep(0.5)
             
+            signer_error = self._verify_installer_signer(download_path)
+            if signer_error:
+                try:
+                    os.remove(download_path)
+                except OSError:
+                    pass
+                self.last_error = signer_error
+                print(f"[!] {self.last_error}")
+                return False
+
+            self.download_progress = 100.0
+
             if self.os_type == "Darwin":
                 script_path = os.path.join(temp_dir, "dicty_updater.sh")
                 from local_whisper import PID_FILE as ws_pid_file
@@ -415,7 +618,6 @@ if [ -d "/tmp/dicty_dmg/Dicty.app" ]; then
     echo "[*] Installing to /Applications/Dicty.app..."
     rm -rf "/Applications/Dicty.app"
     cp -R "/tmp/dicty_dmg/Dicty.app" "/Applications/"
-    xattr -cr "/Applications/Dicty.app" 2>/dev/null || true
 else
     echo "[-] Error: /tmp/dicty_dmg/Dicty.app not found!"
 fi
