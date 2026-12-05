@@ -144,6 +144,22 @@ struct DictationWorkflowPreferencesView: View {
                             .toggleStyle(.appAccent)
                             .controlSize(.small)
                     }
+
+                    Divider()
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Learn From My Corrections")
+                                .font(.system(.headline, design: .rounded))
+                            Text("When you fix a misheard word right after dictating, Dicty offers to add it to Words. Reads only the field it pasted into, never password fields, and is off in Incognito.")
+                                .font(.caption)
+                                .foregroundColor(.dictySecondary)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $engineClient.learnFromEdits)
+                            .labelsHidden()
+                            .toggleStyle(.appAccent)
+                            .controlSize(.small)
+                    }
                 }
                 
                 Divider()
