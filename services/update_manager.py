@@ -206,7 +206,7 @@ class UpdateManager:
                 with urllib.request.urlopen(req, timeout=10.0, context=_verified_ssl_context()) as res:
                     releases = json.loads(res.read().decode("utf-8"))
             except Exception as e:
-                print(f"[!] Could not read releases of {repo} ({type(e).__name__}).")
+                print(f"[!] Could not read release metadata ({type(e).__name__}).")
                 continue
             for rel in releases if isinstance(releases, list) else []:
                 for asset in rel.get("assets", []) or []:
