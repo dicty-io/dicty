@@ -1,9 +1,11 @@
 from fastapi import APIRouter
+import asyncio
 import threading
 from pydantic import BaseModel
 from fastapi import HTTPException
 from typing import List, Optional
 from services.stores import snippets_manager, vocabulary_manager
+from services import edit_learning
 
 router = APIRouter()
 
@@ -152,6 +154,48 @@ async def delete_vocabulary(item_id: str):
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
     return {"status": "success", "deleted": item_id}
+
+class LearnFromEditRequest(BaseModel):
+    # Only the dictated span: what Dicty pasted and what it reads now.
+    pasted: str
+    edited: str
+    app_id: Optional[str] = ""
+
+class LearnedCorrectionRequest(BaseModel):
+    heard: str
+    corrected: str
+    never_again: Optional[bool] = False
+
+@router.post("/vocabulary/learn")
+async def learn_from_edit(req: LearnFromEditRequest):
+    """Find word fixes the user made to a dictation and suggest one as vocabulary."""
+    pairs = edit_learning.extract_corrections(req.pasted, req.edited)
+    if not pairs:
+        return {"status": "success", "corrections": [], "suggestion": None}
+    suggestion = await asyncio.to_thread(
+        edit_learning.learned_corrections.record, pairs, vocabulary_manager.get_all()
+    )
+    return {
+        "status": "success",
+        "corrections": [{"heard": h, "corrected": c} for h, c in pairs],
+        "suggestion": suggestion,
+    }
+
+@router.post("/vocabulary/learn/accept")
+async def accept_learned_correction(req: LearnedCorrectionRequest):
+    heard, corrected = req.heard.strip(), req.corrected.strip()
+    if not heard or not corrected:
+        raise HTTPException(status_code=400, detail="heard and corrected are required")
+    record = vocabulary_manager.add_item({"word": heard, "replacement": corrected})
+    await asyncio.to_thread(edit_learning.learned_corrections.forget, heard, corrected)
+    return {"status": "success", "item": record}
+
+@router.post("/vocabulary/learn/dismiss")
+async def dismiss_learned_correction(req: LearnedCorrectionRequest):
+    await asyncio.to_thread(
+        edit_learning.learned_corrections.forget, req.heard.strip(), req.corrected.strip(), bool(req.never_again)
+    )
+    return {"status": "success"}
 
 class LoadDefaultsRequest(BaseModel):
     replace: Optional[bool] = False
