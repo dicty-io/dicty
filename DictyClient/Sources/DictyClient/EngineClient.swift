@@ -126,7 +126,9 @@ class EngineClient: ObservableObject {
     @AppStorage("pauseRequireDoubleTap") var pauseRequireDoubleTap: Bool = false
     @AppStorage("switchModeRequireDoubleTap") var switchModeRequireDoubleTap: Bool = false
     @AppStorage("ttsRequireDoubleTap") var ttsRequireDoubleTap: Bool = false
-    @AppStorage("isIncognitoMode") var isIncognitoMode: Bool = false
+    @AppStorage("isIncognitoMode") var isIncognitoMode: Bool = false {
+        didSet { if isIncognitoMode { stopLearningFromEdits() } }
+    }
     
     static func isSingleKeyShortcut(keyCode: Int, modifiers: Int) -> Bool {
         let standardModifierMask: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
@@ -279,6 +281,12 @@ class EngineClient: ObservableObject {
     
     @AppStorage("autoPaste") var autoPaste: Bool = true
     @AppStorage("restoreClipboardAfterPaste") var restoreClipboardAfterPaste: Bool = false
+    @AppStorage("learnFromEdits") var learnFromEdits: Bool = true {
+        didSet { if !learnFromEdits { stopLearningFromEdits() } }
+    }
+    /// A vocabulary suggestion that arrived while it could not be shown
+    /// (recording, processing, or the app-rule question on screen).
+    private var deferredVocabularySuggestion: VocabularySuggestion?
     @AppStorage("pauseMediaOnRecord") var pauseMediaOnRecord: String = "pause"
     @AppStorage("resumeMediaAfterRecord") var resumeMediaAfterRecord: Bool = true
     @AppStorage("activeDeviceID") var activeDeviceID: Int = -1
@@ -1961,6 +1969,126 @@ class EngineClient: ObservableObject {
         }
     }
     
+    // MARK: - Learning from the user's edits
+
+    /// Watch the field the dictation went into and offer the user's word fixes
+    /// as vocabulary. Off in incognito mode and when the setting is disabled.
+    func watchForUserCorrections(pastedText: String) {
+        guard learnFromEdits, !isIncognitoMode else { return }
+        EditLearningWatcher.shared.start(pastedText: pastedText, targetApp: targetApp) { pasted, edited, appId in
+            Task { @MainActor [weak self] in
+                await self?.reportUserCorrection(pasted: pasted, edited: edited, appId: appId)
+            }
+        }
+    }
+
+    private func reportUserCorrection(pasted: String, edited: String, appId: String) async {
+        guard learnFromEdits, !isIncognitoMode,
+              let url = URL(string: engineURL + "/vocabulary/learn") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload: [String: Any] = ["pasted": pasted, "edited": edited, "app_id": appId]
+        do {
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            let (data, _) = try await EngineEndpoint.shared.session.data(for: req)
+            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let sug = json["suggestion"] as? [String: Any],
+                  let heard = sug["heard"] as? String,
+                  let corrected = sug["corrected"] as? String else { return }
+            deferredVocabularySuggestion = VocabularySuggestion(heard: heard, corrected: corrected)
+            showDeferredVocabularySuggestion()
+        } catch {
+            print("reportUserCorrection error: \(error)")
+        }
+    }
+
+    /// Show the waiting suggestion once nothing else needs the user's attention.
+    func showDeferredVocabularySuggestion() {
+        guard let suggestion = deferredVocabularySuggestion else { return }
+        guard learnFromEdits, !isIncognitoMode else {
+            deferredVocabularySuggestion = nil
+            return
+        }
+        if isRecording || isProcessing { return }
+        if AppRuleSuggestionBannerWindow.shared.isVisible {
+            // Ask again once the app-rule question goes away.
+            AppRuleSuggestionBannerWindow.shared.onHide = { [weak self] in
+                self?.showDeferredVocabularySuggestion()
+            }
+            return
+        }
+        deferredVocabularySuggestion = nil
+        VocabularySuggestionBannerWindow.shared.show(suggestion: suggestion, engineClient: self)
+    }
+
+    /// A new recording takes the screen: keep an unanswered suggestion for later.
+    private func deferVisibleVocabularySuggestion() {
+        if let visible = VocabularySuggestionBannerWindow.shared.current {
+            deferredVocabularySuggestion = visible
+        }
+        VocabularySuggestionBannerWindow.shared.hide()
+    }
+
+    /// Learning was switched off or Incognito on: stop reading the field at once
+    /// and drop anything waiting to be shown.
+    private func stopLearningFromEdits() {
+        EditLearningWatcher.shared.cancel()
+        deferredVocabularySuggestion = nil
+        VocabularySuggestionBannerWindow.shared.hide()
+    }
+
+    public func acceptVocabularySuggestion(_ suggestion: VocabularySuggestion) {
+        VocabularySuggestionBannerWindow.shared.hide()
+        Task {
+            let ok = await postVocabularyLearning(path: "/vocabulary/learn/accept",
+                                                  payload: ["heard": suggestion.heard, "corrected": suggestion.corrected])
+            if ok {
+                self.fetchVocabulary()
+            } else {
+                // Not saved: offer it again so the user can retry.
+                self.deferredVocabularySuggestion = suggestion
+                self.showDeferredVocabularySuggestion()
+            }
+        }
+    }
+
+    public func dismissVocabularySuggestion(_ suggestion: VocabularySuggestion, neverAgain: Bool) {
+        VocabularySuggestionBannerWindow.shared.hide()
+        Task {
+            let ok = await postVocabularyLearning(path: "/vocabulary/learn/dismiss",
+                                                  payload: ["heard": suggestion.heard, "corrected": suggestion.corrected,
+                                                            "never_again": neverAgain])
+            if !ok && neverAgain {
+                // "Never" was not saved, so the word could be suggested again:
+                // show the question once more so the user can retry.
+                self.deferredVocabularySuggestion = suggestion
+                self.showDeferredVocabularySuggestion()
+            }
+        }
+    }
+
+    /// POST to the engine; true only for a 2xx response.
+    private func postVocabularyLearning(path: String, payload: [String: Any]) async -> Bool {
+        guard let url = URL(string: engineURL + path) else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            let (_, response) = try await EngineEndpoint.shared.session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if !(200..<300).contains(status) {
+                print("postVocabularyLearning \(path) failed with HTTP \(status)")
+                return false
+            }
+            return true
+        } catch {
+            print("postVocabularyLearning \(path) error: \(error)")
+            return false
+        }
+    }
+
     // MARK: - App Rule Suggestions (Phase 3 Learning)
     
     public func presentAppRuleSuggestion(_ suggestion: AppRuleSuggestion) {
@@ -3010,6 +3138,9 @@ class EngineClient: ObservableObject {
         if isRecording { return }
         if Date().timeIntervalSince(lastToggleTime) < 0.2 { return }
         lastToggleTime = Date()
+        // A new dictation ends the edit watch for the previous one.
+        EditLearningWatcher.shared.finish()
+        deferVisibleVocabularySuggestion()
         recordingStartTime = Date()
         isHoldingToRecord = isHoldTrigger
         
@@ -3493,6 +3624,9 @@ class EngineClient: ObservableObject {
                             // Latency is measured up to the moment Cmd+V is actually posted (after the focus wait)
                             self.simulatePaste(backupToRestore: backup) { pasted in
                                 self.reportEndToEndLatency(metricsId: metricsId, since: stopStartTime, pasted: pasted)
+                                if pasted {
+                                    self.watchForUserCorrections(pastedText: text)
+                                }
                                 if let sug = incomingSuggestion {
                                     self.presentAppRuleSuggestion(sug)
                                 }
@@ -3526,6 +3660,7 @@ class EngineClient: ObservableObject {
             self.isProcessing = false
             self.activeSessionId = UUID()
             self.cancelEscapeHold()
+            self.showDeferredVocabularySuggestion()
         }
     }
     
