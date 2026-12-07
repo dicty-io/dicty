@@ -6,6 +6,10 @@ final class AppRuleSuggestionBannerWindow {
     static let shared = AppRuleSuggestionBannerWindow()
     private var panel: NSPanel?
     private var autoDismissTask: Task<Void, Never>?
+    /// Called once after the banner is hidden (answered or auto-dismissed).
+    var onHide: (() -> Void)?
+
+    var isVisible: Bool { panel?.isVisible ?? false }
     
     func show(suggestion: AppRuleSuggestion, engineClient: EngineClient) {
         autoDismissTask?.cancel()
@@ -61,6 +65,9 @@ final class AppRuleSuggestionBannerWindow {
         autoDismissTask?.cancel()
         autoDismissTask = nil
         panel?.orderOut(nil)
+        let callback = onHide
+        onHide = nil
+        callback?()
     }
 }
 
