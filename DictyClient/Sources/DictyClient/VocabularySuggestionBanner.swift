@@ -16,8 +16,18 @@ final class VocabularySuggestionBannerWindow {
     private(set) var current: VocabularySuggestion?
 
     func show(suggestion: VocabularySuggestion, engineClient: EngineClient) {
-        autoDismissTask?.cancel()
         current = suggestion
+        present(VocabularySuggestionBannerView(suggestion: suggestion, engineClient: engineClient))
+    }
+
+    /// One-time question whether to turn on learning from corrections.
+    func showLearningOffer(engineClient: EngineClient) {
+        current = nil
+        present(LearnFromEditsOfferView(engineClient: engineClient))
+    }
+
+    private func present<Content: View>(_ view: Content) {
+        autoDismissTask?.cancel()
 
         if panel == nil {
             let p = NSPanel(
@@ -38,7 +48,7 @@ final class VocabularySuggestionBannerWindow {
 
         guard let p = panel else { return }
 
-        let hosting = NSHostingView(rootView: VocabularySuggestionBannerView(suggestion: suggestion, engineClient: engineClient))
+        let hosting = NSHostingView(rootView: view)
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = hosting
@@ -117,6 +127,66 @@ struct VocabularySuggestionBannerView: View {
                         .foregroundColor(.white.opacity(0.6))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(height: 48)
+        .background(
+            ZStack {
+                VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
+                Color(red: 0.12, green: 0.14, blue: 0.18).opacity(0.85)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.35), radius: 10, x: 0, y: 5)
+        )
+        .padding(4)
+    }
+}
+
+/// Asks once whether Dicty may learn from the user's corrections. Learning is
+/// off until the user turns it on here or in Settings.
+struct LearnFromEditsOfferView: View {
+    @ObservedObject var engineClient: EngineClient
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "character.book.closed")
+                .font(.system(size: 14))
+                .foregroundColor(.white.opacity(0.85))
+
+            Text("Learn misheard words when you fix them? Dicty reads only the text around what it typed.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Button(action: { engineClient.answerLearningOffer(enable: true) }) {
+                    Text("Turn on")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.appAccent))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: { engineClient.answerLearningOffer(enable: false) }) {
+                    Text("No thanks")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
                 }
                 .buttonStyle(.plain)
             }

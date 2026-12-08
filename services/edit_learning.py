@@ -103,8 +103,53 @@ def _is_plausible_fix(heard: str, corrected: str, at_sentence_start: bool) -> bo
         if at_sentence_start and heard[1:] == corrected[1:]:
             return False
         return True
+    # Swapping one ordinary word for another ("passed" -> "failed", "user" ->
+    # "users", "Monday" -> "Tuesday") changes the meaning; learning it would
+    # rewrite every later dictation. Only learn fixes that look like terms.
+    if not _looks_like_term_fix(heard, corrected, at_sentence_start):
+        return False
     similarity = difflib.SequenceMatcher(None, _compact(heard), _compact(corrected)).ratio()
     return similarity >= MIN_PHRASE_SIMILARITY
+
+
+# Spelling similarity needed when both sides are already capitalized names:
+# "Vasily" -> "Vasilii" is a fix, "Monday" -> "Tuesday" is a different word.
+MIN_NAME_SIMILARITY = 0.6
+
+
+def _has_term_shape(text: str, at_sentence_start: bool) -> bool:
+    """Capitals (beyond a sentence's first letter), digits or ./-/_ inside."""
+    body = text[1:] if at_sentence_start else text
+    return bool(re.search(r"[A-Z]", body) or re.search(r"\d", text) or re.search(r"\w[./_-]\w", text))
+
+
+def _looks_like_term_fix(heard: str, corrected: str, at_sentence_start: bool) -> bool:
+    """A correction worth learning names a term: Kubernetes, Velero, Next.js,
+    k8s, CI/CD, a person's name, or several misheard words collapsing into one
+    ("cooper netties" -> "kubernetes")."""
+    heard_words, corrected_words = len(heard.split()), len(corrected.split())
+    # Several misheard words collapsing into one term ("cooper netties" ->
+    # "kubernetes"). The opposite ("passed" -> "did not pass") is a rewrite
+    # unless the result itself looks like a term.
+    if heard_words > corrected_words:
+        return True
+    # At a sentence start a capital proves nothing, unless the user added it to
+    # a word Whisper wrote in lowercase ("grafanna" -> "Grafana").
+    capital_added = at_sentence_start and corrected[:1].isupper() and heard[:1].islower()
+    # Both capitalized at a sentence start ("Vasily" -> "Vasilii"): maybe a
+    # name, so treat it like one and require a close respelling.
+    if (at_sentence_start and heard_words == corrected_words
+            and heard[:1].isupper() and corrected[:1].isupper()
+            and not _has_term_shape(corrected, at_sentence_start)):
+        similarity = difflib.SequenceMatcher(None, _compact(heard), _compact(corrected)).ratio()
+        return similarity >= MIN_NAME_SIMILARITY
+    if not (_has_term_shape(corrected, at_sentence_start) or capital_added):
+        return False
+    if _has_term_shape(heard, at_sentence_start):
+        # Whisper already wrote a name here; only a close respelling is a fix.
+        similarity = difflib.SequenceMatcher(None, _compact(heard), _compact(corrected)).ratio()
+        return similarity >= MIN_NAME_SIMILARITY
+    return True
 
 
 def extract_corrections(pasted: str, edited: str) -> List[Tuple[str, str]]:

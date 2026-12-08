@@ -150,7 +150,7 @@ struct DictationWorkflowPreferencesView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Learn From My Corrections")
                                 .font(.system(.headline, design: .rounded))
-                            Text("When you fix a misheard word right after dictating, Dicty offers to add it to Words. Reads only the field it pasted into, never password fields, and is off in Incognito.")
+                            Text("When you fix a misheard word right after dictating, Dicty offers to add it to Words. Reads only the text around what it typed, never password fields, and is off in Incognito.")
                                 .font(.caption)
                                 .foregroundColor(.dictySecondary)
                         }
