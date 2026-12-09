@@ -21,12 +21,21 @@ DEFAULT_VOCABULARY = [
     {"id": "default-cicd", "word": "ci cd", "replacement": "CI/CD"},
 ]
 
+def _write_vocabulary(data) -> None:
+    """Save vocabulary.json atomically: a crash mid-write never leaves it corrupt."""
+    tmp_path = f"{paths.VOCABULARY_FILE}.tmp.{os.getpid()}"
+    with open(tmp_path, "w") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, paths.VOCABULARY_FILE)
+
+
 class VocabularyManager:
     def __init__(self):
         self.lock = threading.Lock()
         if not os.path.exists(paths.VOCABULARY_FILE):
-            with open(paths.VOCABULARY_FILE, "w") as f:
-                json.dump(DEFAULT_VOCABULARY, f, indent=2)
+            _write_vocabulary(DEFAULT_VOCABULARY)
                 
     def get_all(self):
         with self.lock:
@@ -39,8 +48,7 @@ class VocabularyManager:
                 data = json.load(f)
             item["id"] = str(uuid.uuid4())
             data.insert(0, item)
-            with open(paths.VOCABULARY_FILE, "w") as f:
-                json.dump(data, f, indent=2)
+            _write_vocabulary(data)
             return item
             
     def delete_item(self, item_id):
@@ -50,8 +58,7 @@ class VocabularyManager:
             item = next((r for r in data if r["id"] == item_id), None)
             if item:
                 data = [r for r in data if r["id"] != item_id]
-                with open(paths.VOCABULARY_FILE, "w") as f:
-                    json.dump(data, f, indent=2)
+                _write_vocabulary(data)
                 return True
             return False
             
@@ -63,8 +70,7 @@ class VocabularyManager:
             if item:
                 item["word"] = word
                 item["replacement"] = replacement
-                with open(paths.VOCABULARY_FILE, "w") as f:
-                    json.dump(data, f, indent=2)
+                _write_vocabulary(data)
                 return item
             return None
 
@@ -85,8 +91,7 @@ class VocabularyManager:
                 for item in DEFAULT_VOCABULARY:
                     if item["word"].strip().lower() not in existing_words:
                         data.append(dict(item))
-            with open(paths.VOCABULARY_FILE, "w") as f:
-                json.dump(data, f, indent=2)
+            _write_vocabulary(data)
             return data
 
 vocabulary_manager = VocabularyManager()

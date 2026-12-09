@@ -15,6 +15,7 @@ import uuid
 import wave
 from datetime import datetime
 import shutil
+from services.vocabulary import bias_terms
 from services.paths import AUDIO_PATH, DATA_DIR, HISTORY_DIR, INPUT_DIR, SYSTEM_AUDIO_PATH
 from pydantic import BaseModel
 from fastapi import File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -127,7 +128,8 @@ async def start_recording(device_id: int = None, language: str = "auto", is_mute
     try:
         from services.stores import vocabulary_manager
         vocab_data = vocabulary_manager.get_all()
-        words = [v["word"] for v in vocab_data if "word" in v]
+        # Prime Whisper with the correct spelling, never the misheard one.
+        words = bias_terms(vocab_data)
         # Bias recognition toward snippet trigger phrases (never their content)
         words += [t for t in snippet_service.whisper_bias_terms(snippets_manager.get_all()) if t not in words]
         has_non_latin = any(re.search(r'[^\x00-\x7F]', w) for w in words)

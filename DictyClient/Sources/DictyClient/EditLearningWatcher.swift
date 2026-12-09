@@ -5,10 +5,12 @@ import AppKit
 /// so the user's word fixes (e.g. "cooper netties" -> "Kubernetes") can be
 /// suggested as vocabulary.
 ///
-/// Privacy: it only reads the field that received the paste, never a secure
-/// (password) field, stops without reporting as soon as learning is switched
-/// off or Incognito is switched on, and only hands the dictated span (located by
-/// the text around it) to the local engine. Accessibility calls are synchronous
+/// Privacy: learning is opt-in. It only reads the field that received the
+/// paste, never a secure (password) field, and only a window of a few hundred
+/// characters around the dictation (never the whole document). It stops
+/// without reporting as soon as learning is switched off or Incognito is
+/// switched on, and only hands the dictated span (located by the text around
+/// it) to the local engine. Accessibility calls are synchronous
 /// IPC into another app, so everything runs on a background queue.
 ///
 /// All mutable state is only touched on `queue`, hence `@unchecked Sendable`.
@@ -22,7 +24,8 @@ final class EditLearningWatcher: @unchecked Sendable {
     private static let pollInterval: DispatchTimeInterval = .seconds(2)
     private static let captureDelay: TimeInterval = 0.35
     private static let anchorLength = 40
-    private static let maxFieldLength = 50_000
+    /// Characters read on each side of the dictation.
+    private static let windowMargin = 200
     /// How many words a correction may add ("kubectl" -> "kube control").
     static let extraWordAllowance = 3
     /// Up to this many words, a dictation may be replaced as a whole (matches
@@ -37,8 +40,11 @@ final class EditLearningWatcher: @unchecked Sendable {
         let prefix: String
         let suffix: String
         let prefixOffset: Int
+        /// The part of the field that is read (UTF-16 offsets), around the paste.
+        let windowStart: Int
+        let windowLength: Int
         let startedAt: Date
-        var lastValue: String
+        var lastRead: WindowRead
         let onCorrection: CorrectionHandler
     }
 
@@ -51,7 +57,7 @@ final class EditLearningWatcher: @unchecked Sendable {
     /// UserDefaults so the background queue sees a change made anywhere.
     static func learningAllowed() -> Bool {
         let defaults = UserDefaults.standard
-        let enabled = defaults.object(forKey: "learnFromEdits") as? Bool ?? true
+        let enabled = defaults.object(forKey: "learnFromEdits") as? Bool ?? false
         return enabled && !defaults.bool(forKey: "isIncognitoMode")
     }
 
@@ -101,8 +107,14 @@ final class EditLearningWatcher: @unchecked Sendable {
 
     private func capture(element: AXUIElement, pid: pid_t, pasted: String, appId: String,
                          onCorrection: @escaping CorrectionHandler) {
-        guard let value = Self.readValue(element),
-              let range = Self.pastedRange(of: pasted, in: value, caretUTF16: Self.caretOffset(element)) else { return }
+        // Read only a window around the caret, which sits right after the paste.
+        // Apps that cannot return a range of text are skipped, never read whole.
+        guard let caret = Self.caretOffset(element) else { return }
+        let pastedLength = pasted.utf16.count
+        let windowStart = max(0, caret - pastedLength - Self.windowMargin)
+        let windowLength = pastedLength + 2 * Self.windowMargin
+        guard let value = Self.readWindow(element, start: windowStart, length: windowLength)?.text,
+              let range = Self.pastedRange(of: pasted, in: value, caretUTF16: caret - windowStart) else { return }
 
         let prefixStart = value.index(range.lowerBound, offsetBy: -Self.anchorLength, limitedBy: value.startIndex) ?? value.startIndex
         let suffixEnd = value.index(range.upperBound, offsetBy: Self.anchorLength, limitedBy: value.endIndex) ?? value.endIndex
@@ -114,8 +126,10 @@ final class EditLearningWatcher: @unchecked Sendable {
             prefix: String(value[prefixStart..<range.lowerBound]),
             suffix: String(value[range.upperBound..<suffixEnd]),
             prefixOffset: value.distance(from: value.startIndex, to: prefixStart),
+            windowStart: windowStart,
+            windowLength: windowLength,
             startedAt: Date(),
-            lastValue: value,
+            lastRead: WindowRead(text: value, reachesStart: true, reachesEnd: true),
             onCorrection: onCorrection
         )
 
@@ -141,8 +155,8 @@ final class EditLearningWatcher: @unchecked Sendable {
             finishLocked(report: true)
             return
         }
-        if let value = Self.readValue(current.element) {
-            current.lastValue = value
+        if let read = Self.readWindow(current) {
+            current.lastRead = read
             session = current
         } else {
             // The field is gone (message sent, window closed): use the last read.
@@ -158,9 +172,11 @@ final class EditLearningWatcher: @unchecked Sendable {
         guard report, Self.learningAllowed() else { return }
         // Read the field once more: the user may have fixed the text since the
         // last poll. Fall back to the last read when the field is gone.
-        let finalValue = Self.readValue(s.element) ?? s.lastValue
-        guard let edited = Self.dictatedSpan(in: finalValue, pasted: s.pasted, prefix: s.prefix,
-                                             suffix: s.suffix, prefixOffset: s.prefixOffset) else { return }
+        let finalRead = Self.readWindow(s) ?? s.lastRead
+        guard let edited = Self.dictatedSpan(in: finalRead.text, pasted: s.pasted, prefix: s.prefix,
+                                             suffix: s.suffix, prefixOffset: s.prefixOffset,
+                                             reachesStart: finalRead.reachesStart,
+                                             reachesEnd: finalRead.reachesEnd) else { return }
         if edited != s.pasted {
             s.onCorrection(s.pasted, edited, s.appId)
         }
@@ -187,8 +203,14 @@ final class EditLearningWatcher: @unchecked Sendable {
 
     /// The dictated text as it reads now, found between the text that was just
     /// before and just after it when it was pasted.
+    ///
+    /// An empty prefix or suffix means the dictation sat at the field's edge.
+    /// That edge is only trusted when the read actually reached it
+    /// (`reachesStart` / `reachesEnd`); otherwise a window cut short by text
+    /// typed elsewhere would look like an edit.
     static func dictatedSpan(in value: String, pasted: String, prefix: String, suffix: String,
-                             prefixOffset: Int) -> String? {
+                             prefixOffset: Int, reachesStart: Bool = true, reachesEnd: Bool = true) -> String? {
+        if (prefix.isEmpty && !reachesStart) || (suffix.isEmpty && !reachesEnd) { return nil }
         var start = value.startIndex
         if !prefix.isEmpty {
             guard let r = closestRange(of: prefix, in: value, near: prefixOffset) else { return nil }
@@ -319,10 +341,31 @@ final class EditLearningWatcher: @unchecked Sendable {
         return role == "AXSecureTextField" || subrole == (kAXSecureTextFieldSubrole as String)
     }
 
-    private static func readValue(_ element: AXUIElement) -> String? {
-        guard let value: String = copyAttribute(element, kAXValueAttribute),
-              value.utf16.count <= maxFieldLength else { return nil }
-        return value
+    /// Text read from a window of the field, and whether it reached the field's
+    /// first and last character.
+    struct WindowRead {
+        let text: String
+        let reachesStart: Bool
+        let reachesEnd: Bool
+    }
+
+    /// The session's window, with room for the dictation to grow as it is fixed.
+    private static func readWindow(_ s: Session) -> WindowRead? {
+        readWindow(s.element, start: s.windowStart, length: s.windowLength + windowMargin)
+    }
+
+    /// Text in [start, start + length) of the field (UTF-16 offsets), clamped
+    /// to the field, via AXStringForRange: never the field's whole value.
+    private static func readWindow(_ element: AXUIElement, start: Int, length: Int) -> WindowRead? {
+        guard let total: Int = copyAttribute(element, kAXNumberOfCharactersAttribute) else { return nil }
+        let location = min(max(0, start), total)
+        var range = CFRange(location: location, length: max(0, min(length, total - location)))
+        guard range.length > 0, let rangeValue = AXValueCreate(.cfRange, &range) else { return nil }
+        var raw: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element, kAXStringForRangeParameterizedAttribute as CFString, rangeValue, &raw
+        ) == .success, let text = raw as? String else { return nil }
+        return WindowRead(text: text, reachesStart: location == 0, reachesEnd: location + range.length >= total)
     }
 
     private static func copyAttribute<T>(_ element: AXUIElement, _ attribute: String) -> T? {

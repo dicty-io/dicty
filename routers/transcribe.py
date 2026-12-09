@@ -26,6 +26,7 @@ from services.state import (
     unregister_processing_task,
 )
 from services import pipeline
+from services.vocabulary import apply_vocabulary
 
 router = APIRouter()
 
@@ -351,10 +352,7 @@ async def transcribe_local_file(
         # Post-process with vocabulary
         vocab_manager = VocabularyManager()
         vocabulary = vocab_manager.get_all()
-        for v in vocabulary:
-            if v["word"].lower() in raw_text.lower():
-                import re
-                raw_text = re.sub(r'(?i)\b' + re.escape(v["word"]) + r'\b', v["replacement"], raw_text)
+        raw_text = apply_vocabulary(raw_text, vocabulary)
                 
         if not incognito_bool:
             record_id = str(uuid.uuid4())

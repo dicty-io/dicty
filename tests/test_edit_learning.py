@@ -28,6 +28,10 @@ class TestExtractCorrections(unittest.TestCase):
             # The whole dictation is the misheard term.
             ("grafanna", "Grafana", [("grafanna", "Grafana")]),
             ("cooper netties", "Kubernetes", [("cooper netties", "Kubernetes")]),
+            ("ping vasily about it", "ping Vasilii about it", [("vasily", "Vasilii")]),
+            ("ping Vasily about it", "ping Vasilii about it", [("Vasily", "Vasilii")]),
+            ("Vasily", "Vasilii", [("Vasily", "Vasilii")]),             # whole dictation
+            ("scale the kates cluster", "scale the k8s cluster", [("kates", "k8s")]),
             ("the cluster is in kubernetes now", "the cluster is in Kubernetes now",
              [("kubernetes", "Kubernetes")]),
         ]
@@ -46,6 +50,15 @@ class TestExtractCorrections(unittest.TestCase):
             ("send me an e mail", "send me an e-mail"),                  # separators only
             ("totally different sentence here", "Let me rewrite all of this completely"),
             ("ship it", "never mind"),                                   # short rewrite
+            # Meaning changes between ordinary words are never learned.
+            ("the build passed", "the build failed"),
+            ("we ship on monday", "we ship on tuesday"),
+            ("we ship on Monday", "we ship on Tuesday"),
+            ("Passed the review", "Failed the review"),                 # sentence start
+            ("Monday", "Tuesday"),                                       # whole dictation
+            ("the build passed", "the build did not pass"),              # expansion
+            ("add the user", "add the users"),
+            ("please accept the offer", "please except the offer"),
             ("same text", "same text"),
             ("", "anything"),
         ]

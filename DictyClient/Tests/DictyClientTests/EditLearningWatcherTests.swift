@@ -70,6 +70,18 @@ final class EditLearningWatcherTests: XCTestCase {
         XCTAssertNil(span(value, pasted: "open grafanna", prefix: "Hi ", suffix: " Bye", offset: 0))
     }
 
+    func testIgnoresOpenEdgeWhenReadDidNotReachIt() {
+        // Text typed before the window shifted the dictation; the read stops
+        // mid-term ("Next.j") and must not be reported as an edit.
+        let cut = String(repeating: "P", count: 39) + " open Next.j"
+        XCTAssertNil(EditLearningWatcher.dictatedSpan(
+            in: cut, pasted: "open Next.js", prefix: String(repeating: "P", count: 39) + " ", suffix: "",
+            prefixOffset: 0, reachesStart: false, reachesEnd: false))
+        XCTAssertNil(EditLearningWatcher.dictatedSpan(
+            in: "open Grafana", pasted: "open grafanna", prefix: "", suffix: " bye",
+            prefixOffset: 0, reachesStart: false, reachesEnd: true))
+    }
+
     func testShortDictationMayBeReplacedEntirely() {
         XCTAssertEqual(span("Kubernetes", pasted: "cooper net ease", prefix: "", suffix: "", offset: 0), "Kubernetes")
     }

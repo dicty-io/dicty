@@ -352,11 +352,8 @@ def postprocess_transcript(raw_text: str, vocab_data: list = None, keep_timestam
         final_text = raw_text.strip()
     else:
         final_text = re.sub(r'\[.*?\]|\(.*?\)', '', raw_text).strip()
-    for v in vocab_data or []:
-        word = v.get("word", "")
-        replacement = v.get("replacement", "")
-        if word and replacement:
-            final_text = re.compile(re.escape(word), re.IGNORECASE).sub(replacement, final_text)
+    from services.vocabulary import apply_vocabulary
+    final_text = apply_vocabulary(final_text, vocab_data)
     from transcript_join import clean_broken_periods
     final_text = clean_broken_periods(final_text)
     return final_text
@@ -1251,11 +1248,8 @@ class TranscribeService:
         prompt_str = ""
         if vocab_data:
             # Extract canonical target words for initial prompt biasing
-            words = []
-            for v in vocab_data:
-                target = v.get("replacement") or v.get("word")
-                if target and target.strip() and target.strip() not in words:
-                    words.append(target.strip())
+            from services.vocabulary import bias_terms
+            words = bias_terms(vocab_data)
             if words:
                 # Cap to 25 terms to strictly preserve Whisper's 224-token prompt limit
                 # and prevent prompt dilution or silence hallucinations.

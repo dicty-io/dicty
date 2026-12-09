@@ -281,9 +281,11 @@ class EngineClient: ObservableObject {
     
     @AppStorage("autoPaste") var autoPaste: Bool = true
     @AppStorage("restoreClipboardAfterPaste") var restoreClipboardAfterPaste: Bool = false
-    @AppStorage("learnFromEdits") var learnFromEdits: Bool = true {
+    /// Off until the user opts in (one-time offer after a dictation, or Settings).
+    @AppStorage("learnFromEdits") var learnFromEdits: Bool = false {
         didSet { if !learnFromEdits { stopLearningFromEdits() } }
     }
+    @AppStorage("learnFromEditsOffered") var learnFromEditsOffered: Bool = false
     /// A vocabulary suggestion that arrived while it could not be shown
     /// (recording, processing, or the app-rule question on screen).
     private var deferredVocabularySuggestion: VocabularySuggestion?
@@ -1974,7 +1976,11 @@ class EngineClient: ObservableObject {
     /// Watch the field the dictation went into and offer the user's word fixes
     /// as vocabulary. Off in incognito mode and when the setting is disabled.
     func watchForUserCorrections(pastedText: String) {
-        guard learnFromEdits, !isIncognitoMode else { return }
+        guard !isIncognitoMode else { return }
+        guard learnFromEdits else {
+            offerLearningFromEditsOnce()
+            return
+        }
         EditLearningWatcher.shared.start(pastedText: pastedText, targetApp: targetApp) { pasted, edited, appId in
             Task { @MainActor [weak self] in
                 await self?.reportUserCorrection(pasted: pasted, edited: edited, appId: appId)
@@ -2003,6 +2009,27 @@ class EngineClient: ObservableObject {
         }
     }
 
+    /// Ask once, after a successful auto-paste, whether to learn from corrections.
+    private func offerLearningFromEditsOnce() {
+        guard !learnFromEditsOffered, AXIsProcessTrusted() else { return }
+        if AppRuleSuggestionBannerWindow.shared.isVisible {
+            // One question at a time: ask once the app-rule question closes.
+            AppRuleSuggestionBannerWindow.shared.runWhenHidden { [weak self] in
+                guard let self, !self.isRecording, !self.isIncognitoMode else { return }
+                self.offerLearningFromEditsOnce()
+            }
+            return
+        }
+        learnFromEditsOffered = true
+        VocabularySuggestionBannerWindow.shared.showLearningOffer(engineClient: self)
+    }
+
+    public func answerLearningOffer(enable: Bool) {
+        VocabularySuggestionBannerWindow.shared.hide()
+        learnFromEditsOffered = true
+        learnFromEdits = enable
+    }
+
     /// Show the waiting suggestion once nothing else needs the user's attention.
     func showDeferredVocabularySuggestion() {
         guard let suggestion = deferredVocabularySuggestion else { return }
@@ -2013,7 +2040,7 @@ class EngineClient: ObservableObject {
         if isRecording || isProcessing { return }
         if AppRuleSuggestionBannerWindow.shared.isVisible {
             // Ask again once the app-rule question goes away.
-            AppRuleSuggestionBannerWindow.shared.onHide = { [weak self] in
+            AppRuleSuggestionBannerWindow.shared.runWhenHidden { [weak self] in
                 self?.showDeferredVocabularySuggestion()
             }
             return
@@ -3624,11 +3651,13 @@ class EngineClient: ObservableObject {
                             // Latency is measured up to the moment Cmd+V is actually posted (after the focus wait)
                             self.simulatePaste(backupToRestore: backup) { pasted in
                                 self.reportEndToEndLatency(metricsId: metricsId, since: stopStartTime, pasted: pasted)
-                                if pasted {
-                                    self.watchForUserCorrections(pastedText: text)
-                                }
+                                // The app-rule question first, so the learning offer
+                                // can wait for it instead of covering it.
                                 if let sug = incomingSuggestion {
                                     self.presentAppRuleSuggestion(sug)
+                                }
+                                if pasted {
+                                    self.watchForUserCorrections(pastedText: text)
                                 }
                             }
                         } else {
