@@ -330,6 +330,8 @@ async def process_transcription(
             if whisper_server.whisper_server_process is None or whisper_server.whisper_server_process.poll() is not None:
                 start_whisper_server()
 
+    # Reported only for this dictation's own transcription.
+    TranscribeService.last_cloud_fallback = None
     start_time = time.time()
     vocab_data = vocabulary_manager.get_all()
     # Snippet triggers as prompt-only entries (empty replacement => postprocess_transcript never rewrites them)
@@ -1377,6 +1379,8 @@ async def process_transcription(
     return {
         "status": "success", 
         "metrics_id": metrics_id,
+        # The selected cloud model could not run; the client tells the user why.
+        "cloud_fallback": TranscribeService.last_cloud_fallback,
         "text": full_note if is_separated_meeting else (summary_text if (mode in ["meeting", "focused_meeting"] and summary_text) else raw_text),
         "raw_text": dialogue_text if is_separated_meeting else raw_text,
         "summary": summary_text,

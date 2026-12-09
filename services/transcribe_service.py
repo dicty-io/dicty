@@ -359,6 +359,61 @@ def postprocess_transcript(raw_text: str, vocab_data: list = None, keep_timestam
     return final_text
 
 
+# Local model used while the selected cloud model cannot run: the first one
+# installed, in this order ("small" is the "Fast (Multilingual)" default).
+LOCAL_FALLBACK_MODELS = ("small", "base", "tiny", "medium", "large-v3")
+
+
+def local_fallback_model(mm=None):
+    """(model_id, file_path) of the installed local fallback model, or (None, None)."""
+    if mm is None:
+        from model_manager import ModelManager
+        mm = ModelManager()
+    for candidate in LOCAL_FALLBACK_MODELS:
+        path = mm.get_model_file_path(candidate)
+        if path and os.path.exists(path) and not path.endswith(".gguf"):
+            return candidate, path
+    return None, None
+
+
+def cloud_unavailable_reason(model_id: str, provider: str = "", openai_api_key: str = "",
+                             openrouter_key: str = "") -> str:
+    """Why a cloud speech model cannot run right now, or "" when it can.
+
+    "not_logged_in": it needs Dicty Cloud and the user is not signed in.
+    "no_api_key": no key for the model's provider, OpenAI/OpenRouter or Dicty Cloud.
+    """
+    own = direct_provider_for_model(model_id)
+    if own and get_stt_key(own):
+        return ""
+    if openai_api_key or openrouter_key or get_stt_key("openai") or os.getenv("OPENROUTER_API_KEY"):
+        return ""
+    try:
+        import auth
+        if auth.SecureAuthManager.get_jwt_token():
+            return ""
+    except Exception:
+        pass
+    return "not_logged_in" if provider == "dicty_cloud" else "no_api_key"
+
+
+def _warm_local_fallback_server() -> None:
+    """Keep the local fallback model loaded (whisper-server) while the selected
+    cloud model cannot run, so every fallback dictation is not a cold start."""
+    try:
+        # Same module object as the routers use (not the bare "whisper_server"
+        # name, which would be a second copy with its own process state).
+        from services import whisper_server
+        if not whisper_server.keep_model_loaded:
+            return
+        proc = whisper_server.whisper_server_process
+        if proc is None or proc.poll() is not None:
+            threading.Thread(target=whisper_server.start_whisper_server, daemon=True,
+                             name="whisper-fallback-warmup").start()
+    except Exception as e:
+        print(f"[-] Could not warm local fallback model: {e}")
+
+
 def direct_provider_for_model(model_name: str) -> str:
     """Model id prefix -> provider whose own API serves it directly ('' if none)."""
     for prefix, provider in (("deepgram/", "deepgram"), ("groq/", "groq"), ("elevenlabs/", "elevenlabs")):
@@ -372,6 +427,9 @@ class TranscribeService:
     last_provider: str = "Unknown"
     last_model_id: str = ""
     last_model_name: str = ""
+    # Set when the selected cloud model could not run and a local model was used
+    # instead: {"model", "model_name", "reason", "provider", "local_model"}.
+    last_cloud_fallback: Optional[dict] = None
 
     def __init__(self):
         self.last_whisper_ms = 0.0
@@ -1281,22 +1339,17 @@ class TranscribeService:
         active_model_dict = next((m for m in models if m["id"] == active_model_id), None)
         
         cloud_success = False
+        fallback_reason = ""
+        TranscribeService.last_cloud_fallback = None
         is_cloud_model = bool(
             (active_model_dict and active_model_dict.get("is_cloud", False))
             or ("/" in active_model_id)
             or active_model_id in ["whisper-1", "deepgram/nova-3", "elevenlabs/scribe_v1"]
         )
+        own = direct_provider_for_model(active_model_id)
         if not skip_cloud and is_cloud_model:
-            own = direct_provider_for_model(active_model_id)
-            has_cloud_jwt = False
-            try:
-                import auth
-                has_cloud_jwt = bool(auth.SecureAuthManager.get_jwt_token())
-            except Exception:
-                pass
-            has_api_key = bool(openai_api_key or openrouter_key or get_stt_key("openai") or os.getenv("OPENROUTER_API_KEY")
-                               or (own and get_stt_key(own)) or provider == "dicty_cloud" or has_cloud_jwt)
-            if has_api_key:
+            unavailable = cloud_unavailable_reason(active_model_id, provider, openai_api_key, openrouter_key)
+            if not unavailable:
                 print(f"[*] Target model is Cloud ({active_model_id}). Routing directly to Cloud API...")
                 try:
                     raw_text = await self.transcribe_remote(audio_path, active_model_id, prompt_str, language, override_key=openai_api_key, openrouter_key=openrouter_key, translate_to_english=translate_to_english, provider=provider)
@@ -1304,20 +1357,34 @@ class TranscribeService:
                         cloud_success = True
                 except Exception as remote_err:
                     print(f"[-] Cloud transcription failed: {remote_err}")
+                    no_token = provider == "dicty_cloud" and "token" in str(remote_err).lower()
+                    fallback_reason = "not_logged_in" if no_token else "cloud_error"
             else:
-                print(f"[!] Target model is Cloud ({active_model_id}) but no API key configured. Falling back to local speech engine...")
+                print(f"[!] Target model is Cloud ({active_model_id}) but it cannot run ({unavailable}). Falling back to local speech engine...")
+                fallback_reason = unavailable
 
         used_model_id = self.last_model_id or active_model_id
         if not cloud_success:
             # If the requested model was cloud-only, ensure local fallback uses an installed local model
             selected_local_model = None
             if is_cloud_model or not (self.whisper_model_path and os.path.exists(self.whisper_model_path)):
-                for candidate in ["small", "base", "tiny", "medium", "large-v3"]:
-                    cand_path = mm.get_model_file_path(candidate)
-                    if cand_path and os.path.exists(cand_path) and not cand_path.endswith(".gguf"):
-                        self.whisper_model_path = cand_path
-                        selected_local_model = candidate
-                        break
+                fallback_id, fallback_path = local_fallback_model(mm)
+                if fallback_path:
+                    self.whisper_model_path = fallback_path
+                    selected_local_model = fallback_id
+
+            if fallback_reason:
+                # Tell the client, so the user learns why dictation is local
+                # (and slower or less accurate than the model they picked).
+                TranscribeService.last_cloud_fallback = {
+                    "model": active_model_id,
+                    "model_name": (active_model_dict or {}).get("name") or active_model_id,
+                    "reason": fallback_reason,
+                    "provider": own,
+                    "local_model": selected_local_model or "",
+                }
+                if fallback_reason in ("not_logged_in", "no_api_key"):
+                    _warm_local_fallback_server()
 
             can_cpp = bool(self.whisper_cpp_path and os.path.exists(self.whisper_cpp_path))
             # find_spec checks availability without importing (importing openai-whisper pulls in torch: 1-2s)
