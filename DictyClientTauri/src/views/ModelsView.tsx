@@ -24,6 +24,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { engineApi } from "../services/engineApi";
+import { setActiveModelAndNotify } from "../utils/cloudModelNotice";
 import { getProviderIcon } from "../components/BrandIcons";
 import { OpenRouterExplorerModal } from "../components/OpenRouterExplorerModal";
 import { ToggleSwitch } from "../components/ToggleSwitch";
@@ -913,7 +914,7 @@ export const ModelsView: React.FC = () => {
             if (model.is_downloaded || model.is_cloud) {
               setActiveModelId(model.id);
               localStorage.setItem("dicty_active_model", model.id);
-              engineApi.setActiveModel(model.id).catch(() => {});
+              setActiveModelAndNotify(model.id, model.name).catch(() => {});
 
               // Associate selected model with the currently active mode profile
               try {
@@ -1163,7 +1164,7 @@ export const ModelsView: React.FC = () => {
                     e.stopPropagation();
                     setActiveModelId(model.id);
                     localStorage.setItem("dicty_active_model", model.id);
-                    engineApi.setActiveModel(model.id).catch(() => {});
+                    setActiveModelAndNotify(model.id, model.name).catch(() => {});
                   }}
                   className="text-white/30 hover:text-white transition-colors p-1"
                   title="Activate model"
@@ -1328,7 +1329,7 @@ export const ModelsView: React.FC = () => {
                         onClick={() => {
                           setActiveModelId(model.id);
                           localStorage.setItem("dicty_active_model", model.id);
-                          engineApi.setActiveModel(model.id).catch(() => {});
+                          setActiveModelAndNotify(model.id, model.name).catch(() => {});
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                           isActive

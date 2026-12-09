@@ -25,9 +25,17 @@ def get_whisper_server_cmd():
     active_model_dict = next((m for m in models if m["id"] == active_model_id), None)
     is_cloud_model = bool((active_model_dict and active_model_dict.get("is_cloud", False)) or ("/" in active_model_id) or active_model_id in ["whisper-1", "deepgram/nova-3"])
     if is_cloud_model:
-        return None
-
-    whisper_model_path = mm.get_model_file_path(active_model_id)
+        # A cloud model that can run needs no local server. One that cannot (not
+        # signed in / no key) falls back to the local model on every dictation:
+        # keep that one loaded so the fallback is not a cold start each time.
+        from transcribe_service import cloud_unavailable_reason, local_fallback_model
+        if not cloud_unavailable_reason(active_model_id):
+            return None
+        _, whisper_model_path = local_fallback_model(mm)
+        if not whisper_model_path:
+            return None
+    else:
+        whisper_model_path = mm.get_model_file_path(active_model_id)
     if not whisper_model_path or not os.path.exists(whisper_model_path):
         whisper_model_path = os.path.abspath(os.path.join(MODELS_DIR, f"ggml-{active_model_id}.bin"))
         if not os.path.exists(whisper_model_path):

@@ -15,12 +15,19 @@ import {
   RotateCcw,
   Mic,
   MicOff,
+  CloudOff,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { engineWebSocket } from "../services/engineClient";
 import { engineApi } from "../services/engineApi";
 import { type ProfileItem, getStoredProfiles } from "../types/profiles";
+import {
+  type CloudModelFallback,
+  cloudNoticeMessage,
+  needsSetup,
+  openMainWindowTab,
+} from "../utils/cloudModelNotice";
 
 type DictyMode = "dictation" | "librarian" | "meeting" | "focused_meeting";
 
@@ -60,6 +67,45 @@ export const RecordingOverlayHUD: React.FC = () => {
     mode_id: string;
   } | null>(null);
   const [alwaysApplied, setAlwaysApplied] = useState(false);
+  // The selected cloud model could not run: the engine used a local model.
+  // The native side keeps this window up to show it, so it hides itself after.
+  const [cloudNotice, setCloudNotice] = useState<CloudModelFallback | null>(null);
+
+  const hideCloudNotice = async () => {
+    setCloudNotice(null);
+    if (wasRecordingRef.current) return;
+    try {
+      const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+      await getCurrentWebviewWindow().hide();
+    } catch {
+      /* not in Tauri */
+    }
+  };
+
+  useEffect(() => {
+    let unlistenNotice: (() => void) | null = null;
+    let unlistenRecording: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    listen<CloudModelFallback>("dicty:cloud-model-fallback", (event) => {
+      if (!event.payload?.reason) return;
+      setCloudNotice(event.payload);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => hideCloudNotice(), 20000);
+    }).then((fn) => {
+      unlistenNotice = fn;
+    });
+    listen<any>("dicty:recording-state-changed", (event) => {
+      if (event.payload?.is_recording) setCloudNotice(null);
+    }).then((fn) => {
+      unlistenRecording = fn;
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      if (unlistenNotice) unlistenNotice();
+      if (unlistenRecording) unlistenRecording();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [profiles, setProfiles] = useState<ProfileItem[]>(() => getStoredProfiles());
 
   const selectableProfiles = profiles.filter(
@@ -1064,6 +1110,51 @@ export const RecordingOverlayHUD: React.FC = () => {
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Cloud model not available: say why and how to fix it */}
+        {cloudNotice && !suggestionBanner && (
+          <div className="absolute inset-x-2 top-2 bottom-2 z-50 bg-[#1e232d]/98 backdrop-blur-2xl rounded-xl border border-amber-500/50 p-2.5 shadow-2xl flex flex-col justify-between animate-in fade-in slide-in-from-top-1 duration-150">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-1.5 text-amber-200 text-[11px] leading-snug">
+                <CloudOff className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                <span>{cloudNoticeMessage(cloudNotice)}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => hideCloudNotice()}
+                className="text-white/40 hover:text-white p-0.5 rounded"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {needsSetup(cloudNotice.reason) && (
+              <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    openMainWindowTab("account").catch(() => {});
+                    hideCloudNotice();
+                  }}
+                  className="text-[10px] text-white/80 hover:text-white px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 transition-colors"
+                >
+                  Sign in
+                </button>
+                {cloudNotice.reason === "no_api_key" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openMainWindowTab("api_keys").catch(() => {});
+                      hideCloudNotice();
+                    }}
+                    className="text-[10px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 px-3 py-0.5 rounded shadow-md transition-colors"
+                  >
+                    Add API key
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

@@ -275,6 +275,20 @@ static IS_RECORDING_LOCAL: AtomicBool = AtomicBool::new(false);
 static IS_PAUSED_LOCAL: AtomicBool = AtomicBool::new(false);
 static IS_FLOW_BUSY: AtomicBool = AtomicBool::new(false);
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+/// "model|reason" of cloud-model notices already shown this launch: after a
+/// dictation the notice is shown once, so it explains without nagging.
+static SHOWN_CLOUD_NOTICES: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+/// True the first time this launch a given cloud-model fallback is seen.
+fn first_cloud_notice(fallback: &serde_json::Value) -> bool {
+    let key = format!(
+        "{}|{}",
+        fallback.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+        fallback.get("reason").and_then(|v| v.as_str()).unwrap_or("")
+    );
+    let mut shown = SHOWN_CLOUD_NOTICES.lock().unwrap();
+    shown.get_or_insert_with(Default::default).insert(key)
+}
 static LAST_PAUSE_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
 
 struct BusyGuard;
@@ -657,6 +671,8 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
 
         let res = engine_http::send(infer_client.post(&stop_url).form(&form_params)).await;
         let t_backend_ms = t_stop_0.elapsed().as_millis();
+        // Set when the overlay stays up to show the cloud-model notice.
+        let mut keep_overlay_for_notice = false;
 
         match res {
             Ok(resp) => {
@@ -743,6 +759,14 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                         if let Some(sug) = json.get("suggestion") {
                             let _ = app.emit("dicty:app-rule-suggestion", sug.clone());
                         }
+                        // The selected cloud model could not run and a local model
+                        // was used: tell the user why (sign in / add a key).
+                        if let Some(fallback) = json.get("cloud_fallback").filter(|v| v.is_object()) {
+                            if first_cloud_notice(fallback) {
+                                let _ = app.emit("dicty:cloud-model-fallback", fallback.clone());
+                                keep_overlay_for_notice = true;
+                            }
+                        }
 
                         *RECORDING_OVERRIDE_MODE.lock().unwrap() = None;
                         let scope = OVERRIDE_SCOPE.lock().unwrap().clone();
@@ -779,8 +803,11 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                 }
 
                 // Hide floating HUD recording overlay once transcription & paste are done
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    let _ = overlay.hide();
+                // (unless it is showing the cloud-model notice; it hides itself then).
+                if !keep_overlay_for_notice {
+                    if let Some(overlay) = app.get_webview_window("overlay") {
+                        let _ = overlay.hide();
+                    }
                 }
             }
             Err(e) => {

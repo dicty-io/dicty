@@ -2,7 +2,14 @@ import { useState, useEffect } from "react";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, CloudOff } from "lucide-react";
+import {
+  type CloudModelFallback,
+  CLOUD_NOTICE_EVENT,
+  NAVIGATE_TAB_EVENT,
+  cloudNoticeMessage,
+  needsSetup,
+} from "./utils/cloudModelNotice";
 import { Navigation, type ActiveTab } from "./components/Navigation";
 import { HomeView } from "./views/HomeView";
 import { ModesView } from "./views/ModesView";
@@ -90,6 +97,8 @@ export default function App() {
   const [stagedThoughtsCount, setStagedThoughtsCount] = useState(0);
   const [pendingUpdatesCount, setPendingUpdatesCount] = useState(0);
   const [backendError, setBackendError] = useState<string | null>(null);
+  // The selected cloud speech model can't run (not signed in / no API key).
+  const [cloudNotice, setCloudNotice] = useState<CloudModelFallback | null>(null);
   const [showOnboarding, setShowOnboarding] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     return localStorage.getItem("dicty_has_seen_onboarding") !== "true";
@@ -135,6 +144,44 @@ export default function App() {
       if (unlistenAuth) unlistenAuth();
       window.removeEventListener("dicty:engine-auth-failed", handleDomAuthFailure);
     };
+  }, []);
+
+  // Cloud model not available: from the Models page (on selection) and from the
+  // native side after a dictation that fell back. The overlay's buttons ask the
+  // main window to open Account or API Keys.
+  useEffect(() => {
+    if (currentWindowLabel !== "main") return;
+    let unlistenFallback: (() => void) | undefined;
+    let unlistenNavigate: (() => void) | undefined;
+    const onNotice = (event: Event) => {
+      const detail = (event as CustomEvent<CloudModelFallback>).detail;
+      if (detail?.reason) setCloudNotice(detail);
+    };
+    window.addEventListener(CLOUD_NOTICE_EVENT, onNotice);
+    listen<CloudModelFallback>("dicty:cloud-model-fallback", (event) => {
+      if (event.payload?.reason) setCloudNotice(event.payload);
+    }).then((fn) => {
+      unlistenFallback = fn;
+    });
+    listen<ActiveTab>(NAVIGATE_TAB_EVENT, async (event) => {
+      handleTabChange(event.payload);
+      setCloudNotice(null);
+      try {
+        const win = getCurrentWebviewWindow();
+        await win.show();
+        await win.setFocus();
+      } catch {
+        /* not in Tauri */
+      }
+    }).then((fn) => {
+      unlistenNavigate = fn;
+    });
+    return () => {
+      window.removeEventListener(CLOUD_NOTICE_EVENT, onNotice);
+      if (unlistenFallback) unlistenFallback();
+      if (unlistenNavigate) unlistenNavigate();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Synchronize stored sound preferences to native Rust audio engine on startup
@@ -457,6 +504,46 @@ export default function App() {
           <button
             onClick={() => setBackendError(null)}
             className="text-rose-400 hover:text-rose-100 ml-auto text-xs"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Cloud model not available: why, and where to fix it */}
+      {cloudNotice && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 max-w-lg bg-amber-950/90 border border-amber-500/40 text-amber-100 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md flex items-start gap-3 animate-in fade-in slide-in-from-top-2">
+          <CloudOff className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs flex-1">
+            <p className="text-amber-100">{cloudNoticeMessage(cloudNotice)}</p>
+            {needsSetup(cloudNotice.reason) && (
+              <div className="flex gap-2 mt-2">
+                <button
+                  onClick={() => {
+                    handleTabChange("account");
+                    setCloudNotice(null);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/15 text-amber-50"
+                >
+                  Sign in
+                </button>
+                {cloudNotice.reason === "no_api_key" && (
+                  <button
+                    onClick={() => {
+                      handleTabChange("api_keys");
+                      setCloudNotice(null);
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+                  >
+                    Add API key
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => setCloudNotice(null)}
+            className="text-amber-400 hover:text-amber-100 text-xs"
           >
             ✕
           </button>

@@ -2089,6 +2089,45 @@ class EngineClient: ObservableObject {
         }
     }
 
+    // MARK: - Cloud model not available
+
+    /// Notices already shown this launch, by model and reason.
+    private var shownCloudModelNotices: Set<String> = []
+
+    /// Tell the user their cloud speech model could not run and a local model
+    /// was used. `always` is for the moment they select the model; after a
+    /// dictation it is shown once per launch, so it explains without nagging.
+    func presentCloudModelNotice(_ info: [String: Any], always: Bool) {
+        let modelId = info["model"] as? String ?? activeModel
+        let reason = info["reason"] as? String ?? ""
+        guard !reason.isEmpty else { return }
+        let key = "\(modelId)|\(reason)"
+        if !always && shownCloudModelNotices.contains(key) { return }
+        shownCloudModelNotices.insert(key)
+
+        let modelName = models.first(where: { $0.id == modelId })?.name
+            ?? (info["model_name"] as? String) ?? modelId
+        let providerId = info["provider"] as? String ?? ""
+        let localId = info["local_model"] as? String ?? "small"
+        CloudModelNoticeWindow.shared.show(CloudModelNotice(
+            reason: reason,
+            modelName: modelName,
+            providerName: providerId.isEmpty ? "" : providerId.prefix(1).uppercased() + providerId.dropFirst(),
+            localModelName: localModelDisplayName(localId)
+        ), engineClient: self)
+    }
+
+    private func localModelDisplayName(_ id: String) -> String {
+        if id == "small" { return "Fast (Multilingual)" }
+        if id == "small.en" { return "Fast (English)" }
+        return models.first(where: { $0.id == id })?.name ?? id
+    }
+
+    func openCloudModelSetup(tab: Int) {
+        CloudModelNoticeWindow.shared.hide()
+        WindowManager.openSettingsWindow(engineClient: self, tabIndex: tab)
+    }
+
     // MARK: - App Rule Suggestions (Phase 3 Learning)
     
     public func presentAppRuleSuggestion(_ suggestion: AppRuleSuggestion) {
@@ -2986,8 +3025,18 @@ class EngineClient: ObservableObject {
             do {
                 var request = URLRequest(url: URL(string: engineURL + "/models/active/\(id)")!)
                 request.httpMethod = "POST"
-                let _ = try await EngineEndpoint.shared.session.data(for: request)
+                let (data, _) = try await EngineEndpoint.shared.session.data(for: request)
                 fetchModels()
+                // A cloud model that cannot run yet: say so right away.
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let reason = json["cloud_unavailable"] as? String, !reason.isEmpty {
+                    // Providers with their own key in AI Providers (as in the engine).
+                    let prefix = id.split(separator: "/").first.map(String.init) ?? ""
+                    let provider = ["deepgram", "groq", "elevenlabs"].contains(prefix) ? prefix : ""
+                    presentCloudModelNotice(["model": id, "reason": reason, "provider": provider], always: true)
+                } else {
+                    CloudModelNoticeWindow.shared.hide()
+                }
             } catch {
                 print("Set active error: \(error)")
             }
@@ -3602,6 +3651,9 @@ class EngineClient: ObservableObject {
                 DispatchQueue.main.async { self.avgEngineWpm = e_wpm }
             }
             let metricsId = json["metrics_id"] as? String
+            if let fallback = json["cloud_fallback"] as? [String: Any] {
+                DispatchQueue.main.async { self.presentCloudModelNotice(fallback, always: false) }
+            }
             if let status = json["status"] as? String, status == "error" {
                 let msg = json["message"] as? String ?? json["error"] as? String ?? "Transcription failed. Saved to History."
                 DispatchQueue.main.async {
