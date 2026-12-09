@@ -116,8 +116,21 @@ async def set_active_model(model_id: str):
     load_dotenv(override=True)
 
     is_cloud_model = bool((target and target.get("is_cloud", False)) or ("/" in model_id) or model_id in ["whisper-1", "deepgram/nova-3"])
+    cloud_unavailable = ""
     if is_cloud_model:
-        stop_whisper_server()
+        from transcribe_service import cloud_unavailable_reason
+        cloud_unavailable = cloud_unavailable_reason(model_id)
+        if cloud_unavailable and whisper_server.keep_model_loaded:
+            # The cloud model cannot run yet (not signed in / no key), so dictation
+            # uses the local fallback model: restart the server with that one.
+            def _switch_to_fallback():
+                stop_whisper_server()
+                import time
+                time.sleep(1)
+                start_whisper_server()
+            await asyncio.to_thread(_switch_to_fallback)
+        else:
+            stop_whisper_server()
         telemetry.track("model_switched", {"model_id": model_id})
     elif manager.is_model_downloaded(model_id):
         if whisper_server.keep_model_loaded:
@@ -139,7 +152,9 @@ async def set_active_model(model_id: str):
     else:
         telemetry.track("model_switched", {"model_id": model_id})
 
-    return {"status": "success", "active_model": model_id}
+    # Non-empty when the chosen cloud model cannot run yet: "not_logged_in" or
+    # "no_api_key". The client tells the user; dictation stays local meanwhile.
+    return {"status": "success", "active_model": model_id, "cloud_unavailable": cloud_unavailable}
 
 @router.post("/models/prewarm")
 async def api_prewarm_model(model_id: Optional[str] = None):
