@@ -925,9 +925,14 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
 
                         report_latency(&json, t_total_ms, should_paste && paste_res.is_ok());
                         if should_paste && paste_res.is_ok() {
-                            if settings.learn_from_edits {
-                                crate::edit_learning::start(app, &text);
-                            } else if !settings.learning_offered && !settings.is_incognito() {
+                            // The settings of this dictation count, not only the current ones.
+                            if settings.may_learn_from_edits() {
+                                let window = crate::paste::target_window();
+                                crate::edit_learning::start(app, &text, window);
+                            } else if !settings.learn_from_edits
+                                && !settings.learning_offered
+                                && !settings.is_incognito()
+                            {
                                 let _ = app.emit("dicty:learning-offer", ());
                             }
                         }

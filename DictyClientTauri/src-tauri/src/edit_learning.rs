@@ -170,15 +170,15 @@ fn shared_words(a: &str, b: &str) -> usize {
     words(a).intersection(&words(b)).count()
 }
 
-/// Starts watching the field that `text` was just pasted into. Any earlier watch is
-/// finished (and reported) first.
-pub fn start(app: &tauri::AppHandle, text: &str) {
+/// Starts watching the field that `text` was just pasted into. `window` is where the
+/// paste went. Any earlier watch is finished (and reported) first.
+pub fn start(app: &tauri::AppHandle, text: &str, window: isize) {
     let text = normalize(text.trim());
     if text.chars().count() < 2 {
         return;
     }
     if let Some(period) = crate::dictation_settings::learning_period() {
-        watcher::send(app, watcher::Command::Start { text, period });
+        watcher::send(app, watcher::Command::Start { text, period, window });
     }
 }
 
@@ -217,7 +217,7 @@ mod watcher {
     const APP_TIMEOUT_MS: u32 = 500;
 
     pub enum Command {
-        Start { text: String, period: u64 },
+        Start { text: String, period: u64, window: isize },
         Finish,
     }
 
@@ -262,10 +262,10 @@ mod watcher {
                 commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match command {
-                Ok(Command::Start { text, period }) => {
+                Ok(Command::Start { text, period, window }) => {
                     finish(&app, session.take());
                     // Apps without readable text fields are skipped.
-                    session = capture(&automation, &text, period).ok().flatten();
+                    session = capture(&automation, &text, period, window).ok().flatten();
                 }
                 Ok(Command::Finish) => finish(&app, session.take()),
                 Err(RecvTimeoutError::Timeout) => {
@@ -293,12 +293,20 @@ mod watcher {
         automation: &IUIAutomation2,
         pasted: &str,
         period: u64,
+        target: isize,
     ) -> Result<Option<Session>> {
         unsafe {
             // Take the field that has focus right after the paste. Only this field
-            // is read later, even if the focus moves on.
-            let window = GetForegroundWindow();
+            // is read later, even if the focus moves on. If the user is already in
+            // another window, that field did not get the text and is left alone.
+            let window = HWND(target as *mut std::ffi::c_void);
+            if target == 0 || GetForegroundWindow() != window {
+                return Ok(None);
+            }
             let element = automation.GetFocusedElement()?;
+            if GetForegroundWindow() != window {
+                return Ok(None);
+            }
             if element.CurrentIsPassword()?.as_bool()
                 || element.CurrentProcessId()? as u32 == std::process::id()
             {
@@ -437,13 +445,13 @@ mod watcher {
 #[cfg(not(windows))]
 mod watcher {
     pub enum Command {
-        Start { text: String, period: u64 },
+        Start { text: String, period: u64, window: isize },
         Finish,
     }
 
     pub fn send(_app: &tauri::AppHandle, command: Command) {
-        if let Command::Start { text, period } = command {
-            drop((text, period));
+        if let Command::Start { text, period, window } = command {
+            drop((text, period, window));
         }
     }
 }
