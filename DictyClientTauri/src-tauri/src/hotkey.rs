@@ -732,6 +732,8 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
         // leave the engine recording with nothing on screen.
         let start_client = engine_http::client(Duration::from_secs(10));
         let start_request = start_client.post(&start_url).query(&start_params);
+        // The read-aloud player pauses, so that its voice isn't recorded.
+        let _ = app.emit("dicty:recording-starting", ());
         match engine_http::send(start_request).await {
             Ok(resp) => {
                 if resp.status().is_success() {

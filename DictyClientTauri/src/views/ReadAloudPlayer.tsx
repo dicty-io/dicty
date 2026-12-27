@@ -191,7 +191,9 @@ export const ReadAloudPlayer: React.FC = () => {
     on<ReadAloudRequest>("dicty:read-aloud", speak);
     on<null>("dicty:read-aloud-stop", stop);
     on<null>("dicty:read-aloud-state-request", () => change(statusRef.current));
-    // Otherwise the microphone picks up the voice.
+    // Otherwise the microphone picks up the voice. The start may still fail, so only
+    // the engine's own report below keeps the next text from playing.
+    on<null>("dicty:recording-starting", () => audioRef.current?.pause());
     on<{ is_recording?: boolean }>("dicty:recording-state-changed", (payload) => {
       if (typeof payload?.is_recording !== "boolean") return;
       isRecordingRef.current = payload.is_recording;
