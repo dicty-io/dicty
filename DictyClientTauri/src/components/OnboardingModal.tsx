@@ -21,6 +21,7 @@ import {
   Laptop,
   Download,
 } from "lucide-react";
+import { dictationSettings, uniqueDevices, useDictationSettings } from "../services/dictationSettings";
 import { engineApi } from "../services/engineApi";
 import { modesStore, useModesStore } from "../services/modesStore";
 import { listen } from "@tauri-apps/api/event";
@@ -51,7 +52,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
 
   // --- Step 2: Mic Test State ---
   const [devices, setDevices] = useState<{ id: number; name: string }[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<number>(-1);
+  const { inputDeviceName } = useDictationSettings();
   const [hasMicPermission, setHasMicPermission] = useState(false);
   const [audioLevels, setAudioLevels] = useState<number[]>(new Array(28).fill(8));
   const [detectedVoice, setDetectedVoice] = useState(false);
@@ -134,7 +135,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
     // Load available sound input devices from engine
     engineApi.getDevices().then((res) => {
       if (res && Array.isArray(res.devices)) {
-        setDevices(res.devices);
+        setDevices(uniqueDevices(res.devices));
       }
     }).catch(() => {});
 
@@ -580,15 +581,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               <div className="flex items-center gap-3 pt-1">
                 <span className="text-xs font-medium text-white/60">Input Device:</span>
                 <select
-                  value={selectedDeviceId}
-                  onChange={(e) => setSelectedDeviceId(Number(e.target.value))}
+                  value={inputDeviceName}
+                  onChange={(e) => dictationSettings.update({ inputDeviceName: e.target.value })}
                   className="bg-white/10 border border-white/15 text-white text-xs rounded-lg px-3 py-1.5 outline-none focus:border-[#87B996] transition-colors max-w-sm"
                 >
-                  <option value={-1} className="bg-[#1a1d24] text-white">
+                  <option value="" className="bg-[#1a1d24] text-white">
                     System Default Microphone
                   </option>
                   {devices.map((d) => (
-                    <option key={d.id} value={d.id} className="bg-[#1a1d24] text-white">
+                    <option key={d.id} value={d.name} className="bg-[#1a1d24] text-white">
                       {d.name}
                     </option>
                   ))}

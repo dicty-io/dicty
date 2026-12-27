@@ -3,7 +3,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
 import { ToggleSwitch } from "../components/ToggleSwitch";
+import {
+  dictationSettings,
+  useDictationSettings,
+  type ActivationStyle,
+} from "../services/dictationSettings";
+import { syncStoredSoundConfig } from "../services/soundEffects";
 import { AlertCircle, RotateCcw, Keyboard } from "lucide-react";
+
+/// A hotkey Windows refused, usually because another app already has it.
+interface ShortcutFailure {
+  action: string;
+  shortcut: string;
+  reason: string;
+}
 
 interface ShortcutCardProps {
   title: string;
@@ -11,6 +24,7 @@ interface ShortcutCardProps {
   shortcutDisplay: string;
   isRecording: boolean;
   liveCombo?: string;
+  isUnavailable?: boolean;
   requireDoubleTap: boolean;
   onRecord: () => void;
   onCancelRecord?: () => void;
@@ -23,6 +37,7 @@ const ShortcutCard: React.FC<ShortcutCardProps> = ({
   shortcutDisplay,
   isRecording,
   liveCombo,
+  isUnavailable,
   requireDoubleTap,
   onRecord,
   onCancelRecord,
@@ -64,6 +79,13 @@ const ShortcutCard: React.FC<ShortcutCardProps> = ({
         </div>
       </div>
 
+      {isUnavailable && !isRecording && (
+        <div className="flex items-center gap-1.5 text-xs text-amber-300">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>Another app is using this shortcut, so it won&apos;t work in Dicty. Pick a different one.</span>
+        </div>
+      )}
+
       <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
@@ -99,10 +121,9 @@ export const ShortcutsView: React.FC = () => {
   const [doubleTapPause, setDoubleTapPause] = useState(() => localStorage.getItem("dicty_double_tap_pause") === "true");
   const [doubleTapMode, setDoubleTapMode] = useState(() => localStorage.getItem("dicty_double_tap_mode") === "true");
 
-  const [activationStyle, setActivationStyle] = useState<"toggle" | "hold">(() => 
-    (localStorage.getItem("dicty_activation_style") as "toggle" | "hold") || "toggle"
-  );
-  const [autoPaste, setAutoPaste] = useState(() => localStorage.getItem("dicty_auto_paste") !== "false");
+  const { activationStyle, autoPaste } = useDictationSettings();
+  const setActivationStyle = (value: ActivationStyle) => dictationSettings.update({ activationStyle: value });
+  const setAutoPaste = (value: boolean) => dictationSettings.update({ autoPaste: value });
   const [soundFeedback, setSoundFeedback] = useState(() => localStorage.getItem("dicty_sound_feedback") !== "false");
 
   const toggleKeyRef = useRef(toggleKey);
@@ -120,6 +141,8 @@ export const ShortcutsView: React.FC = () => {
   doubleTapModeRef.current = doubleTapMode;
 
   const recordingCompletedRef = useRef(false);
+  const [failures, setFailures] = useState<ShortcutFailure[]>([]);
+  const isUnavailable = (action: string) => failures.some((failure) => failure.action === action);
 
   const syncHotkeysToTauri = useCallback((
     toggle: string,
@@ -129,14 +152,14 @@ export const ShortcutsView: React.FC = () => {
     dtPause?: boolean,
     dtMode?: boolean
   ) => {
-    invoke("register_custom_hotkeys", {
+    invoke<ShortcutFailure[]>("register_custom_hotkeys", {
       toggleKey: toggle,
       pauseKey: pause,
       modeKey: mode,
       doubleTapToggle: dtToggle ?? doubleTapToggleRef.current,
       doubleTapPause: dtPause ?? doubleTapPauseRef.current,
       doubleTapMode: dtMode ?? doubleTapModeRef.current,
-    }).catch((err) => {
+    }).then((result) => setFailures(Array.isArray(result) ? result : [])).catch((err) => {
       console.warn("Tauri register_custom_hotkeys notice:", err);
     });
   }, []);
@@ -166,15 +189,8 @@ export const ShortcutsView: React.FC = () => {
   }, [doubleTapMode]);
 
   useEffect(() => {
-    localStorage.setItem("dicty_activation_style", activationStyle);
-  }, [activationStyle]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_auto_paste", String(autoPaste));
-  }, [autoPaste]);
-
-  useEffect(() => {
     localStorage.setItem("dicty_sound_feedback", String(soundFeedback));
+    syncStoredSoundConfig();
   }, [soundFeedback]);
 
   // Handle keyboard event listening for shortcut combination recording
@@ -417,6 +433,7 @@ export const ShortcutsView: React.FC = () => {
           description="Starts or stops global speech-to-text recording anywhere on Windows."
           shortcutDisplay={toggleKey}
           isRecording={recordingTarget === "toggle"}
+          isUnavailable={isUnavailable("toggle")}
           liveCombo={liveCombo}
           requireDoubleTap={doubleTapToggle}
           onRecord={() => startRecording("toggle")}
@@ -426,9 +443,10 @@ export const ShortcutsView: React.FC = () => {
 
         <ShortcutCard
           title="Pause / Resume Recording"
-          description="Temporarily pauses or resumes audio capture during an active session."
+          description="Pauses or resumes a recording. The shortcut is only taken while Dicty records."
           shortcutDisplay={pauseKey}
           isRecording={recordingTarget === "pause"}
+          isUnavailable={isUnavailable("pause")}
           liveCombo={liveCombo}
           requireDoubleTap={doubleTapPause}
           onRecord={() => startRecording("pause")}
@@ -441,6 +459,7 @@ export const ShortcutsView: React.FC = () => {
           description="Cycles through your active profiles (General, Code, Librarian, Meeting, Prose) anywhere on Windows."
           shortcutDisplay={modeKey}
           isRecording={recordingTarget === "mode"}
+          isUnavailable={isUnavailable("mode")}
           liveCombo={liveCombo}
           requireDoubleTap={doubleTapMode}
           onRecord={() => startRecording("mode")}
@@ -457,7 +476,9 @@ export const ShortcutsView: React.FC = () => {
               Activation Style
             </h4>
             <p className="text-xs text-white/50">
-              Choose whether pressing the hotkey acts as a toggle or push-to-talk.
+              {activationStyle === "hold"
+                ? "Push-to-talk: hold the shortcut while you speak and release it when you're done."
+                : "Press the shortcut once to start and press it again to stop."}
             </p>
           </div>
 
@@ -491,7 +512,7 @@ export const ShortcutsView: React.FC = () => {
               Auto-Paste Dictation
             </h4>
             <p className="text-xs text-white/50">
-              Automatically simulate Ctrl+V keystroke into the active window when transcription finishes.
+              Types the text into the app in front when transcription finishes. When off, the text is copied to the clipboard.
             </p>
           </div>
 

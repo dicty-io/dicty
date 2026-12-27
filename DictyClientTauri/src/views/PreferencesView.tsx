@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
+import { DictationPlaybackSettings } from "../components/DictationPlaybackSettings";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { engineApi } from "../services/engineApi";
 import {
@@ -928,6 +929,11 @@ export const PreferencesView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <div className="border-t border-white/[0.08]" />
+
+      {/* Dictation & Playback (DictationWorkflowPreferencesView in MainViews.swift) */}
+      <DictationPlaybackSettings />
 
       <div className="border-t border-white/[0.08]" />
 

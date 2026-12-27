@@ -34,6 +34,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "quit" => {
+                crate::media::restore_on_exit();
                 let state = app.state::<crate::engine::EngineState>();
                 crate::engine::stop_engine(&state);
                 std::process::exit(0);

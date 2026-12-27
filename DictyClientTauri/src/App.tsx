@@ -6,7 +6,7 @@ import { AlertCircle } from "lucide-react";
 import { Navigation, type ActiveTab } from "./components/Navigation";
 import { HomeView } from "./views/HomeView";
 import { ModesView } from "./views/ModesView";
-import { getStoredProfiles } from "./types/profiles";
+import { getStoredProfiles, syncProfilesToRust } from "./types/profiles";
 import { ModelsView } from "./views/ModelsView";
 import { ProjectsView } from "./views/ProjectsView";
 import { WordsView } from "./views/WordsView";
@@ -21,6 +21,8 @@ import { ModeSwitcherHUDView } from "./views/ModeSwitcherHUDView";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { engineApi } from "./services/engineApi";
 import { engineFetch } from "./services/engineClient";
+import { startDictationSettingsSync } from "./services/dictationSettings";
+import { syncStoredSoundConfig } from "./services/soundEffects";
 import { useArchitectureTask } from "./services/architectureTaskService";
 
 const VALID_TABS: ActiveTab[] = [
@@ -137,28 +139,18 @@ export default function App() {
     };
   }, []);
 
+  // The native layer records and pastes on its own, so it needs the user's choices.
+  // The overlay and mode switcher windows load this app too, but must not send them.
+  useEffect(() => {
+    if (currentWindowLabel !== "main") return;
+    return startDictationSettingsSync();
+  }, []);
+
   // Synchronize stored sound preferences to native Rust audio engine on startup
   useEffect(() => {
+    if (currentWindowLabel !== "main") return;
     try {
-      const soundFeedback = localStorage.getItem("dicty_sound_feedback") !== "false";
-      const startSoundType = localStorage.getItem("dicty_start_sound_type") || "Built-in";
-      const startSoundName = localStorage.getItem("dicty_start_sound_name") || "Speech On";
-      const startSoundPath = localStorage.getItem("dicty_start_sound_path") || "C:\\Windows\\Media\\Speech On.wav";
-      const stopSoundType = localStorage.getItem("dicty_stop_sound_type") || "Built-in";
-      const stopSoundName = localStorage.getItem("dicty_stop_sound_name") || "Speech Off";
-      const stopSoundPath = localStorage.getItem("dicty_stop_sound_path") || "C:\\Windows\\Media\\Speech Off.wav";
-
-      invoke("save_sound_config", {
-        config: {
-          sound_feedback: soundFeedback,
-          start_sound_type: startSoundType,
-          start_sound_name: startSoundName,
-          start_sound_path: startSoundPath,
-          stop_sound_type: stopSoundType,
-          stop_sound_name: stopSoundName,
-          stop_sound_path: stopSoundPath,
-        },
-      }).catch(() => {});
+      syncStoredSoundConfig();
 
       // Synchronize stored hotkeys and double-tap preferences to Tauri on startup
       const toggleKey = localStorage.getItem("dicty_shortcut_toggle") || "Ctrl + Space";
@@ -181,16 +173,8 @@ export default function App() {
 
       // Synchronize all stored profiles (models, format styles, custom prompts, tags) to Rust layer
       try {
-        const storedProfs = getStoredProfiles();
-        const syncPromises: Promise<any>[] = [];
-        storedProfs.forEach((p) => {
-          if (p.whisperModel) syncPromises.push(invoke("set_profile_model", { profileId: p.id, modelId: p.whisperModel }).catch(() => {}));
-          if (p.formatStyle) syncPromises.push(invoke("set_profile_format_style", { profileId: p.id, formatStyle: p.formatStyle }).catch(() => {}));
-          if (p.customPrompt !== undefined) syncPromises.push(invoke("set_profile_custom_prompt", { profileId: p.id, customPrompt: p.customPrompt || "" }).catch(() => {}));
-          if (p.tags) syncPromises.push(invoke("set_profile_tags", { profileId: p.id, tags: p.tags }).catch(() => {}));
-        });
-
-        Promise.all(syncPromises).then(() => {
+        // The whole list goes over, so modes the user created work after a restart too.
+        syncProfilesToRust(getStoredProfiles()).then(() => {
           // Synchronize active mode profile AFTER format styles and models are loaded into Rust
           const activeProfile = localStorage.getItem("dicty_active_profile");
           if (activeProfile) {

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dictation_settings;
 mod engine;
 mod engine_auth;
 mod engine_http;
@@ -49,14 +50,40 @@ fn open_models_folder() -> Result<(), String> {
     Ok(())
 }
 
+fn is_allowed_external_url(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
+    if !is_allowed_external_url(&url) {
+        return Err("Only web and mail links can be opened.".to_string());
+    }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "", &url])
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        // Hands the link to the default browser as is. Going through cmd.exe would
+        // cut it at the first '&' and could run the rest as a command.
+        let link = HSTRING::from(url.as_str());
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &link,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW reports success with a value above 32.
+        if result.0 as isize <= 32 {
+            return Err(format!("Windows could not open the link: {:?}", result.0));
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -93,8 +120,11 @@ fn pick_app_executable() -> Result<Option<String>, String> {
             Write-Output $f.FileName
         }
         "#;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| e.to_string())?;
         if output.status.success() {
@@ -210,7 +240,13 @@ fn main() {
             payload, location, info
         );
         eprintln!("{}", msg);
-        let _ = std::fs::write("dicty_crash.log", &msg);
+        // The working directory of an installed app is not writable for the user.
+        let log_dir = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .map(|home| std::path::Path::new(&home).join(".dicty"))
+            .unwrap_or_else(|_| std::env::temp_dir());
+        let _ = std::fs::create_dir_all(&log_dir);
+        let _ = std::fs::write(log_dir.join("dicty_crash.log"), &msg);
     }));
 
     let engine_state = EngineState::default();
@@ -227,10 +263,7 @@ fn main() {
             use tauri::Emitter;
             for arg in &args {
                 if let Some(token) = extract_oauth_token(arg) {
-                    println!(
-                        "[*] Received OAuth token via deep-link: {}...",
-                        &token[..token.len().min(15)]
-                    );
+                    println!("[*] Received OAuth token via deep-link");
                     let _ = app.emit("oauth-token", token);
                     break;
                 }
@@ -247,10 +280,7 @@ fn main() {
             use tauri::Emitter;
             for arg in std::env::args() {
                 if let Some(token) = extract_oauth_token(&arg) {
-                    println!(
-                        "[*] Application launched with deep-link token: {}...",
-                        &token[..token.len().min(15)]
-                    );
+                    println!("[*] Application launched with deep-link token");
                     let app_handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
@@ -328,6 +358,8 @@ fn main() {
             hotkey::show_mode_switcher,
             hotkey::hide_mode_switcher,
             hotkey::set_active_mode,
+            hotkey::get_active_mode,
+            dictation_settings::sync_dictation_settings,
             hotkey::sync_profiles,
             hotkey::get_running_applications,
             hotkey::set_profile_model,
@@ -371,9 +403,23 @@ fn main() {
                 }
             }
             tauri::RunEvent::Exit => {
+                media::restore_on_exit();
                 let state = app_handle.state::<engine::EngineState>();
                 engine::stop_engine(&state);
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_links_are_limited_to_web_and_mail() {
+        assert!(is_allowed_external_url("https://dicty.io/login?a=1&b=2"));
+        assert!(is_allowed_external_url("mailto:hello@example.com"));
+        assert!(!is_allowed_external_url("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_allowed_external_url("calc.exe"));
+    }
 }
