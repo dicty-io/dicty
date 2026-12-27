@@ -52,6 +52,8 @@ class CudaFallbackTests(unittest.TestCase):
         class Model:
             def __init__(self, size, device, compute_type, cpu_threads):
                 test.loads.append(device)
+                if size == "missing-org/model":
+                    raise OSError("Cannot find the model on the disk")
                 if device == "cuda" and test.fail_load:
                     raise RuntimeError("CUDA driver version is insufficient")
                 self.model = types.SimpleNamespace(device=device)
@@ -92,6 +94,13 @@ class CudaFallbackTests(unittest.TestCase):
         self.fail_load = True
         self.assertEqual(self.transcribe(), "Hello.")
         self.assert_stays_on_the_cpu()
+
+    def test_missing_model_does_not_count_against_the_card(self):
+        self.good_cuda_runs = 9
+        with self.assertRaises(OSError):
+            transcribe_service.load_faster_whisper("missing-org/model")
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assertEqual(self.service.last_device, "cuda")
 
     def test_first_run_fails_before_the_recording_is_used(self):
         self.assertEqual(self.transcribe(), "Hello.")

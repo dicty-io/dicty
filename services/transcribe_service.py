@@ -231,6 +231,9 @@ def load_faster_whisper(model_size: str):
             model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=4)
             _check_run(model)
         except Exception as e:
+            if not _is_cuda_error(e):
+                # Raises again when the model is the problem, for example when it can't be downloaded.
+                _load_on_cpu(model_size)
             return _leave_cuda(model_size, e, model)
         _faster_whisper_cache[model_size] = model
         print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} ({compute_type}).")
