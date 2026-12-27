@@ -32,6 +32,10 @@ pub struct DictationSettings {
     /// "pause", "keep_playing", "lower" or "mute".
     pub media_behavior: String,
     pub resume_media: bool,
+    /// Offer misheard words that the user corrects as vocabulary.
+    pub learn_from_edits: bool,
+    /// The user was already asked whether to turn that on.
+    pub learning_offered: bool,
     /// Engine request fields that apply to every mode.
     pub request_params: HashMap<String, String>,
     /// Engine request fields that belong to one mode, by profile id.
@@ -48,6 +52,8 @@ impl Default for DictationSettings {
             restore_clipboard: false,
             media_behavior: "pause".to_string(),
             resume_media: true,
+            learn_from_edits: false,
+            learning_offered: false,
             request_params: HashMap::new(),
             profile_params: HashMap::new(),
             librarian_params: HashMap::new(),
@@ -58,6 +64,16 @@ impl Default for DictationSettings {
 impl DictationSettings {
     pub fn is_hold(&self) -> bool {
         self.activation_style == ACTIVATION_HOLD
+    }
+
+    pub fn is_incognito(&self) -> bool {
+        self.request_params
+            .get("incognito_mode")
+            .is_some_and(|value| value == "true")
+    }
+
+    pub fn may_learn_from_edits(&self) -> bool {
+        self.learn_from_edits && !self.is_incognito()
     }
 
     fn merged(&self, profile_id: &str, model: &str) -> HashMap<String, String> {
@@ -188,6 +204,20 @@ mod tests {
         let params = sample().stop_params("prof_1", "dictation", "base");
         assert_eq!(value(&params, "author_name"), None);
         assert_eq!(value(&params, "device_id"), None);
+    }
+
+    #[test]
+    fn incognito_switches_learning_off() {
+        let mut settings = DictationSettings {
+            learn_from_edits: true,
+            ..Default::default()
+        };
+        assert!(settings.may_learn_from_edits());
+        settings
+            .request_params
+            .insert("incognito_mode".to_string(), "true".to_string());
+        assert!(!settings.may_learn_from_edits());
+        assert!(!DictationSettings::default().may_learn_from_edits());
     }
 
     #[test]

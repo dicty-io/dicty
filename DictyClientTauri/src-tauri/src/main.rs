@@ -2,6 +2,7 @@
 
 mod desktop;
 mod dictation_settings;
+mod edit_learning;
 mod engine;
 mod engine_auth;
 mod engine_http;
@@ -144,7 +145,7 @@ fn pick_app_executable() -> Result<Option<String>, String> {
 
 #[tauri::command]
 fn engine_token(window: tauri::WebviewWindow) -> Result<String, String> {
-    if !matches!(window.label(), "main" | "overlay" | "mode_switcher") {
+    if !matches!(window.label(), "main" | "overlay" | "mode_switcher" | "notice") {
         return Err("The engine token is not available to this window.".to_string());
     }
     if !engine_auth::is_trusted() {
@@ -331,7 +332,7 @@ fn main() {
                 tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
                 if let Some(main_win) = handle_clone.get_webview_window("main") {
                     if let Ok(main_url) = main_win.url() {
-                        for label in &["overlay", "mode_switcher"] {
+                        for label in &["overlay", "mode_switcher", "notice"] {
                             if let Some(sub_win) = handle_clone.get_webview_window(label) {
                                 if let Ok(sub_url) = sub_win.url() {
                                     let s = sub_url.as_str();
@@ -358,6 +359,8 @@ fn main() {
             hotkey::cancel_dictation,
             desktop::set_overlay_mode,
             desktop::set_overlay_placement,
+            desktop::set_notice_visible,
+            desktop::open_main_page,
             desktop::set_show_in_taskbar,
             desktop::set_app_theme,
             desktop::get_launch_on_startup,

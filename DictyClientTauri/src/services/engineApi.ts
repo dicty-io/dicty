@@ -266,6 +266,24 @@ export const engineApi = {
     return res.json();
   },
 
+  async acceptLearnedWord(heard: string, corrected: string) {
+    const res = await engineFetch(`/vocabulary/learn/accept`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ heard, corrected }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  },
+
+  async dismissLearnedWord(heard: string, corrected: string, neverAgain: boolean) {
+    const res = await engineFetch(`/vocabulary/learn/dismiss`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ heard, corrected, never_again: neverAgain }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  },
+
   async getTelemetrySettings(): Promise<{ share_anonymous_usage: boolean }> {
     const res = await engineFetch(`/telemetry/settings`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -768,6 +786,7 @@ export const engineApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ app_id: appId, mode_id: modeId, app_name: appName }),
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   },
 
@@ -777,6 +796,7 @@ export const engineApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ app_id: appId }),
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   },
 

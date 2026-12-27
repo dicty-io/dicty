@@ -10,7 +10,6 @@ import {
   GripVertical,
   AlertCircle,
   ChevronDown,
-  Sparkles,
   Check,
   RotateCcw,
   Mic,
@@ -57,11 +56,6 @@ export const RecordingOverlayHUD: React.FC = () => {
   const [resolvedMode, setResolvedMode] = useState<string | null>(null);
   const [isChipMenuOpen, setIsChipMenuOpen] = useState(false);
   const [isManualOverrideActive, setIsManualOverrideActive] = useState(false);
-  const [suggestionBanner, setSuggestionBanner] = useState<{
-    app_id: string;
-    app_name: string;
-    mode_id: string;
-  } | null>(null);
   const [alwaysApplied, setAlwaysApplied] = useState(false);
   const [profiles, setProfiles] = useState<ProfileItem[]>(() => getStoredProfiles());
 
@@ -304,20 +298,6 @@ export const RecordingOverlayHUD: React.FC = () => {
       unlistenResolved = fn;
     });
 
-    let unlistenSuggestion: (() => void) | null = null;
-    listen<any>("dicty:app-rule-suggestion", (event) => {
-      const p = event.payload || {};
-      if (p.app_id && p.mode_id) {
-        setSuggestionBanner({
-          app_id: p.app_id,
-          app_name: p.app_name || p.app_id,
-          mode_id: p.mode_id,
-        });
-      }
-    }).then((fn) => {
-      unlistenSuggestion = fn;
-    });
-
     let unlistenMode: (() => void) | null = null;
     listen<any>("dicty:mode-changed", (event) => {
       if (event.payload?.profile_id) setActiveProfileId(event.payload.profile_id);
@@ -342,7 +322,6 @@ export const RecordingOverlayHUD: React.FC = () => {
     return () => {
       if (unlisten) unlisten();
       if (unlistenResolved) unlistenResolved();
-      if (unlistenSuggestion) unlistenSuggestion();
       if (unlistenMode) unlistenMode();
       if (unlistenError) unlistenError();
     };
@@ -505,24 +484,6 @@ export const RecordingOverlayHUD: React.FC = () => {
       setIsChipMenuOpen(false);
     } catch (err) {
       console.warn("Failed to resume auto mode:", err);
-    }
-  };
-
-  const handleAcceptSuggestion = async (sug: { app_id: string; app_name: string; mode_id: string }) => {
-    try {
-      await engineApi.acceptAppRuleSuggestion(sug.app_id, sug.mode_id, sug.app_name);
-      setSuggestionBanner(null);
-    } catch (err) {
-      console.warn("Failed to accept rule suggestion:", err);
-    }
-  };
-
-  const handleSuppressSuggestion = async (appId: string) => {
-    try {
-      await engineApi.suppressAppRuleSuggestion(appId);
-      setSuggestionBanner(null);
-    } catch (err) {
-      console.warn("Failed to suppress rule suggestion:", err);
     }
   };
 
@@ -1077,51 +1038,6 @@ export const RecordingOverlayHUD: React.FC = () => {
                   <span>Resume Auto</span>
                 </button>
               )}
-            </div>
-          </div>
-        )}
-
-        {/* Learning Suggestion Banner */}
-        {suggestionBanner && (
-          <div className="absolute inset-x-2 top-2 bottom-2 z-50 bg-[#1e232d]/98 backdrop-blur-2xl rounded-xl border border-amber-500/50 p-2.5 shadow-2xl flex flex-col justify-between animate-in fade-in slide-in-from-top-1 duration-150">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-1.5 text-amber-300 font-semibold text-xs">
-                <Sparkles className="w-4 h-4 text-amber-400 flex-shrink-0" />
-                <span>
-                  Always use {profiles.find((p) => p.id === suggestionBanner.mode_id)?.name || suggestionBanner.mode_id} in {suggestionBanner.app_name}?
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSuggestionBanner(null)}
-                className="text-white/40 hover:text-white p-0.5 rounded"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/10">
-              <button
-                type="button"
-                onClick={() => handleSuppressSuggestion(suggestionBanner.app_id)}
-                className="text-[10px] text-white/50 hover:text-white px-2 py-0.5 rounded hover:bg-white/10 transition-colors"
-              >
-                Don't ask for this app
-              </button>
-              <button
-                type="button"
-                onClick={() => setSuggestionBanner(null)}
-                className="text-[10px] text-white/70 hover:text-white px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 transition-colors"
-              >
-                Not now
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAcceptSuggestion(suggestionBanner)}
-                className="text-[10px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 px-3 py-0.5 rounded shadow-md transition-colors"
-              >
-                Yes
-              </button>
             </div>
           </div>
         )}

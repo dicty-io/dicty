@@ -641,6 +641,8 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
 
     if !is_rec {
         // --- START RECORDING ---
+        // A new dictation ends the watch for corrections to the previous one.
+        crate::edit_learning::finish(app);
         let target_app = crate::paste::capture_foreground_window();
 
         let session = SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
@@ -894,6 +896,10 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                         let _ = app
                             .emit("dicty:backend-error", serde_json::json!({ "error": message }));
                     }
+                    // The cloud speech model could not run, so a local one was used.
+                    if let Some(fallback) = json.get("cloud_fallback").filter(|v| v.is_object()) {
+                        let _ = app.emit("dicty:cloud-fallback", fallback.clone());
+                    }
                     // Librarian thoughts go to the review queue, not into the app in front.
                     let is_librarian =
                         json.get("mode").and_then(|v| v.as_str()) == Some("librarian");
@@ -918,6 +924,13 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                         let t_total_ms = t_stop_0.elapsed().as_millis();
 
                         report_latency(&json, t_total_ms, should_paste && paste_res.is_ok());
+                        if should_paste && paste_res.is_ok() {
+                            if settings.learn_from_edits {
+                                crate::edit_learning::start(app, &text);
+                            } else if !settings.learning_offered && !settings.is_incognito() {
+                                let _ = app.emit("dicty:learning-offer", ());
+                            }
+                        }
                         if let Err(ref pe) = paste_res {
                             eprintln!("[!] [DICTATION TRIGGER] Paste error: {}", pe);
                         }
@@ -961,7 +974,7 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                                 }),
                             );
                         }
-                        if let Some(sug) = json.get("suggestion") {
+                        if let Some(sug) = json.get("suggestion").filter(|v| v.is_object()) {
                             let _ = app.emit("dicty:app-rule-suggestion", sug.clone());
                         }
 

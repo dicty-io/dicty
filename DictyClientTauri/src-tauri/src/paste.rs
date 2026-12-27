@@ -114,6 +114,12 @@ pub fn recapture_foreground_window() {
     }
 }
 
+/// The app the last dictation went to, or an empty string.
+pub fn target_app_id() -> String {
+    let guard = CURRENT_TARGET_APP.lock().unwrap();
+    guard.as_ref().map(|app| app.app_id.clone()).unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn get_foreground_app() -> Result<Option<TargetAppInfo>, String> {
     let guard = CURRENT_TARGET_APP.lock().unwrap();

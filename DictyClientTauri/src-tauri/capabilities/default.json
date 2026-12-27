@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for Dicty Client",
-  "windows": ["main", "overlay", "mode_switcher"],
+  "windows": ["main", "overlay", "mode_switcher", "notice"],
   "permissions": [
     "core:default",
     "core:window:default",

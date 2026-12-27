@@ -61,6 +61,8 @@ export function activateProfile(profile: ProfileItem): void {
   }
   syncProfileToRust(profile);
   if (profile.whisperModel) engineApi.setActiveModel(profile.whisperModel).catch(() => {});
+  // The user's own pick goes before the rules for single apps.
+  invoke("set_manual_override_active", { active: true }).catch(() => {});
   invoke("set_active_mode", { profileId: profile.id }).catch(() => {});
   const mode = engineModeForProfile(modesStore.getSnapshot(), profile);
   if (mode?.id) modesStore.setActiveMode(mode.id);

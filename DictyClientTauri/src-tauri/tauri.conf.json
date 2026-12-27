@@ -52,6 +52,22 @@
         "shadow": false,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "notice",
+        "title": "Dicty Notice",
+        "url": "index.html?window=notice",
+        "width": 560,
+        "height": 76,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focusable": false,
+        "resizable": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {
