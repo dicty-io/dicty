@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emit } from "@tauri-apps/api/event";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import {
@@ -8,15 +7,41 @@ import {
   useDictationSettings,
   type ActivationStyle,
 } from "../services/dictationSettings";
+import {
+  DEFAULT_SHORTCUTS,
+  actionUsing,
+  getStoredShortcuts,
+  registerShortcuts,
+  storeShortcuts,
+  type ShortcutAction,
+  type ShortcutConfig,
+  type ShortcutFailure,
+} from "../services/shortcuts";
 import { syncStoredSoundConfig } from "../services/soundEffects";
 import { AlertCircle, RotateCcw, Keyboard } from "lucide-react";
 
-/// A hotkey Windows refused, usually because another app already has it.
-interface ShortcutFailure {
-  action: string;
-  shortcut: string;
-  reason: string;
-}
+const CARDS: { action: ShortcutAction; title: string; description: string }[] = [
+  {
+    action: "toggle",
+    title: "Toggle Recording",
+    description: "Starts or stops global speech-to-text recording anywhere on Windows.",
+  },
+  {
+    action: "pause",
+    title: "Pause / Resume Recording",
+    description: "Pauses or resumes a recording. The shortcut is only taken while Dicty records.",
+  },
+  {
+    action: "mode",
+    title: "Switch Active Mode",
+    description: "Cycles through your active profiles (General, Code, Librarian, Meeting, Prose) anywhere on Windows.",
+  },
+  {
+    action: "speak",
+    title: "Text to Voice (Read Aloud)",
+    description: "Reads the selected text aloud in any app.",
+  },
+];
 
 interface ShortcutCardProps {
   title: string;
@@ -109,129 +134,44 @@ const ShortcutCard: React.FC<ShortcutCardProps> = ({
 };
 
 export const ShortcutsView: React.FC = () => {
-  const [toggleKey, setToggleKey] = useState(() => localStorage.getItem("dicty_shortcut_toggle") || "Ctrl + Space");
-  const [pauseKey, setPauseKey] = useState(() => localStorage.getItem("dicty_shortcut_pause") || "Ctrl + Shift + P");
-  const [modeKey, setModeKey] = useState(() => localStorage.getItem("dicty_shortcut_mode") || "Alt + Shift + M");
-
-  const [recordingTarget, setRecordingTarget] = useState<string | null>(null);
+  const [config, setConfig] = useState(getStoredShortcuts);
+  const [recordingTarget, setRecordingTarget] = useState<ShortcutAction | null>(null);
   const [liveCombo, setLiveCombo] = useState<string>("");
   const [recordingError, setRecordingError] = useState<string | null>(null);
-
-  const [doubleTapToggle, setDoubleTapToggle] = useState(() => localStorage.getItem("dicty_double_tap_toggle") === "true");
-  const [doubleTapPause, setDoubleTapPause] = useState(() => localStorage.getItem("dicty_double_tap_pause") === "true");
-  const [doubleTapMode, setDoubleTapMode] = useState(() => localStorage.getItem("dicty_double_tap_mode") === "true");
+  const [failures, setFailures] = useState<ShortcutFailure[]>([]);
 
   const { activationStyle, autoPaste } = useDictationSettings();
   const setActivationStyle = (value: ActivationStyle) => dictationSettings.update({ activationStyle: value });
   const setAutoPaste = (value: boolean) => dictationSettings.update({ autoPaste: value });
   const [soundFeedback, setSoundFeedback] = useState(() => localStorage.getItem("dicty_sound_feedback") !== "false");
 
-  const toggleKeyRef = useRef(toggleKey);
-  const pauseKeyRef = useRef(pauseKey);
-  const modeKeyRef = useRef(modeKey);
-  toggleKeyRef.current = toggleKey;
-  pauseKeyRef.current = pauseKey;
-  modeKeyRef.current = modeKey;
-
-  const doubleTapToggleRef = useRef(doubleTapToggle);
-  const doubleTapPauseRef = useRef(doubleTapPause);
-  const doubleTapModeRef = useRef(doubleTapMode);
-  doubleTapToggleRef.current = doubleTapToggle;
-  doubleTapPauseRef.current = doubleTapPause;
-  doubleTapModeRef.current = doubleTapMode;
-
-  const recordingCompletedRef = useRef(false);
-  const [failures, setFailures] = useState<ShortcutFailure[]>([]);
-  const isUnavailable = (action: string) => failures.some((failure) => failure.action === action);
-
-  const syncHotkeysToTauri = useCallback((
-    toggle: string,
-    pause: string,
-    mode: string,
-    dtToggle?: boolean,
-    dtPause?: boolean,
-    dtMode?: boolean
-  ) => {
-    invoke<ShortcutFailure[]>("register_custom_hotkeys", {
-      toggleKey: toggle,
-      pauseKey: pause,
-      modeKey: mode,
-      doubleTapToggle: dtToggle ?? doubleTapToggleRef.current,
-      doubleTapPause: dtPause ?? doubleTapPauseRef.current,
-      doubleTapMode: dtMode ?? doubleTapModeRef.current,
-    }).then((result) => setFailures(Array.isArray(result) ? result : [])).catch((err) => {
-      console.warn("Tauri register_custom_hotkeys notice:", err);
-    });
+  const register = useCallback((next: ShortcutConfig) => {
+    registerShortcuts(next)
+      .then(setFailures)
+      .catch((err) => console.warn("Failed to register the hotkeys:", err));
   }, []);
 
-  // Sync on initial load and when keys change
-  useEffect(() => {
-    localStorage.setItem("dicty_shortcut_toggle", toggleKey);
-    localStorage.setItem("dicty_shortcut_pause", pauseKey);
-    localStorage.setItem("dicty_shortcut_mode", modeKey);
-    emit("dicty:shortcuts-changed", { toggleKey, pauseKey, modeKey }).catch(() => {});
-    syncHotkeysToTauri(toggleKey, pauseKey, modeKey, doubleTapToggle, doubleTapPause, doubleTapMode);
-  }, [toggleKey, pauseKey, modeKey]);
+  // Shows right away which hotkeys another app has taken.
+  useEffect(() => register(getStoredShortcuts()), [register]);
 
-  useEffect(() => {
-    localStorage.setItem("dicty_double_tap_toggle", String(doubleTapToggle));
-    syncHotkeysToTauri(toggleKey, pauseKey, modeKey, doubleTapToggle, doubleTapPause, doubleTapMode);
-  }, [doubleTapToggle]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_double_tap_pause", String(doubleTapPause));
-    syncHotkeysToTauri(toggleKey, pauseKey, modeKey, doubleTapToggle, doubleTapPause, doubleTapMode);
-  }, [doubleTapPause]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_double_tap_mode", String(doubleTapMode));
-    syncHotkeysToTauri(toggleKey, pauseKey, modeKey, doubleTapToggle, doubleTapPause, doubleTapMode);
-  }, [doubleTapMode]);
+  const change = (next: ShortcutConfig) => {
+    setConfig(next);
+    storeShortcuts(next);
+    register(next);
+  };
 
   useEffect(() => {
     localStorage.setItem("dicty_sound_feedback", String(soundFeedback));
     syncStoredSoundConfig();
   }, [soundFeedback]);
 
-  // Handle keyboard event listening for shortcut combination recording
-  const recordingTargetRef = useRef(recordingTarget);
-  recordingTargetRef.current = recordingTarget;
-
-  const cancelRecording = useCallback(() => {
-    setRecordingTarget(null);
-    setLiveCombo("");
-    setRecordingError(null);
-    invoke("resume_global_shortcuts", {
-      toggleKey,
-      pauseKey,
-      modeKey,
-      doubleTapToggle,
-      doubleTapPause,
-      doubleTapMode,
-    }).catch(() => {});
-  }, [toggleKey, pauseKey, modeKey, doubleTapToggle, doubleTapPause, doubleTapMode]);
-
   const handleResetDefaults = () => {
-    const defaultToggle = "Ctrl + Space";
-    const defaultPause = "Ctrl + Shift + P";
-    const defaultMode = "Alt + Shift + M";
-    setToggleKey(defaultToggle);
-    setPauseKey(defaultPause);
-    setModeKey(defaultMode);
-    setDoubleTapToggle(false);
-    setDoubleTapPause(false);
-    setDoubleTapMode(false);
-    invoke("resume_global_shortcuts", {
-      toggleKey: defaultToggle,
-      pauseKey: defaultPause,
-      modeKey: defaultMode,
-      doubleTapToggle: false,
-      doubleTapPause: false,
-      doubleTapMode: false,
-    }).catch(() => {});
-    cancelRecording();
+    setRecordingTarget(null);
+    change(DEFAULT_SHORTCUTS);
   };
 
+  // Records a new combination. The hotkeys are off meanwhile, so that pressing one
+  // that is already in use reaches this page.
   useEffect(() => {
     if (!recordingTarget) return;
 
@@ -241,7 +181,7 @@ export const ShortcutsView: React.FC = () => {
 
       // Cancel on Escape
       if (e.key === "Escape") {
-        cancelRecording();
+        setRecordingTarget(null);
         return;
       }
 
@@ -316,35 +256,19 @@ export const ShortcutsView: React.FC = () => {
       // Double combo (e.g. Ctrl + Space, Alt + Space, Ctrl + M)
       // Triple combo (e.g. Ctrl + Shift + M, Alt + Shift + Space)
       const combo = [...mods, primaryKey].join(" + ");
-      const currentTarget = recordingTargetRef.current;
-
-      let newToggle = toggleKey;
-      let newPause = pauseKey;
-      let newMode = modeKey;
-
-      if (currentTarget === "toggle") {
-        newToggle = combo;
-        setToggleKey(combo);
-      } else if (currentTarget === "pause") {
-        newPause = combo;
-        setPauseKey(combo);
-      } else if (currentTarget === "mode") {
-        newMode = combo;
-        setModeKey(combo);
+      const usedBy = actionUsing(config, combo);
+      if (usedBy && usedBy !== recordingTarget) {
+        const title = CARDS.find((card) => card.action === usedBy)?.title;
+        setRecordingError(`${combo} is already used for "${title}".`);
+        setLiveCombo("Press any key or combination...");
+        return;
       }
 
-      recordingCompletedRef.current = true;
-      invoke("resume_global_shortcuts", {
-        toggleKey: newToggle,
-        pauseKey: newPause,
-        modeKey: newMode,
-        doubleTapToggle,
-        doubleTapPause,
-        doubleTapMode,
-      }).catch(() => {});
+      // Registered below, together with the end of the recording.
+      const next = { ...config, keys: { ...config.keys, [recordingTarget]: combo } };
+      storeShortcuts(next);
+      setConfig(next);
       setRecordingTarget(null);
-      setLiveCombo("");
-      setRecordingError(null);
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -357,38 +281,26 @@ export const ShortcutsView: React.FC = () => {
       setLiveCombo(mods.length > 0 ? mods.join(" + ") + " + ..." : "Press any key or combination...");
     };
 
-    const onBlur = () => {
-      cancelRecording();
-    };
+    const onBlur = () => setRecordingTarget(null);
 
+    setLiveCombo("Press any key or combination...");
+    setRecordingError(null);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
-
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
-      if (!recordingCompletedRef.current) {
-        invoke("resume_global_shortcuts", {
-          toggleKey: toggleKeyRef.current,
-          pauseKey: pauseKeyRef.current,
-          modeKey: modeKeyRef.current,
-          doubleTapToggle: doubleTapToggleRef.current,
-          doubleTapPause: doubleTapPauseRef.current,
-          doubleTapMode: doubleTapModeRef.current,
-        }).catch(() => {});
-      }
     };
-  }, [recordingTarget, toggleKey, pauseKey, modeKey, cancelRecording, syncHotkeysToTauri]);
+  }, [recordingTarget, config]);
 
-  const startRecording = (target: string) => {
-    recordingCompletedRef.current = false;
-    setRecordingTarget(target);
-    setLiveCombo("Press any key or combination...");
-    setRecordingError(null);
+  // The hotkeys come back when the recording ends, and when this page closes.
+  useEffect(() => {
+    if (!recordingTarget) return;
     invoke("pause_global_shortcuts").catch(() => {});
-  };
+    return () => register(getStoredShortcuts());
+  }, [recordingTarget, register]);
 
   return (
     <div className="flex-1 overflow-y-auto p-8 max-w-4xl mx-auto space-y-6 select-none">
@@ -428,44 +340,23 @@ export const ShortcutsView: React.FC = () => {
 
       {/* Main Shortcuts List */}
       <div className="space-y-3.5">
-        <ShortcutCard
-          title="Toggle Recording"
-          description="Starts or stops global speech-to-text recording anywhere on Windows."
-          shortcutDisplay={toggleKey}
-          isRecording={recordingTarget === "toggle"}
-          isUnavailable={isUnavailable("toggle")}
-          liveCombo={liveCombo}
-          requireDoubleTap={doubleTapToggle}
-          onRecord={() => startRecording("toggle")}
-          onCancelRecord={cancelRecording}
-          onDoubleTapToggle={setDoubleTapToggle}
-        />
-
-        <ShortcutCard
-          title="Pause / Resume Recording"
-          description="Pauses or resumes a recording. The shortcut is only taken while Dicty records."
-          shortcutDisplay={pauseKey}
-          isRecording={recordingTarget === "pause"}
-          isUnavailable={isUnavailable("pause")}
-          liveCombo={liveCombo}
-          requireDoubleTap={doubleTapPause}
-          onRecord={() => startRecording("pause")}
-          onCancelRecord={cancelRecording}
-          onDoubleTapToggle={setDoubleTapPause}
-        />
-
-        <ShortcutCard
-          title="Switch Active Mode"
-          description="Cycles through your active profiles (General, Code, Librarian, Meeting, Prose) anywhere on Windows."
-          shortcutDisplay={modeKey}
-          isRecording={recordingTarget === "mode"}
-          isUnavailable={isUnavailable("mode")}
-          liveCombo={liveCombo}
-          requireDoubleTap={doubleTapMode}
-          onRecord={() => startRecording("mode")}
-          onCancelRecord={cancelRecording}
-          onDoubleTapToggle={setDoubleTapMode}
-        />
+        {CARDS.map(({ action, title, description }) => (
+          <ShortcutCard
+            key={action}
+            title={title}
+            description={description}
+            shortcutDisplay={config.keys[action] || "Not set"}
+            isRecording={recordingTarget === action}
+            isUnavailable={failures.some((failure) => failure.action === action)}
+            liveCombo={liveCombo}
+            requireDoubleTap={config.doubleTap[action]}
+            onRecord={() => setRecordingTarget(action)}
+            onCancelRecord={() => setRecordingTarget(null)}
+            onDoubleTapToggle={(value) =>
+              change({ ...config, doubleTap: { ...config.doubleTap, [action]: value } })
+            }
+          />
+        ))}
       </div>
 
       {/* Activation Style & Auto-Paste Section */}
@@ -504,6 +395,21 @@ export const ShortcutsView: React.FC = () => {
               Hold to Record
             </button>
           </div>
+        </div>
+
+        <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between">
+          <div>
+            <h4 className="text-sm font-bold text-white tracking-tight">Hold to Read Aloud</h4>
+            <p className="text-xs text-white/50">
+              Reads the selected text while you hold the shortcut. When off, press once to start and again to stop.
+            </p>
+          </div>
+
+          <ToggleSwitch
+            checked={config.holdToSpeak}
+            onChange={(holdToSpeak) => change({ ...config, holdToSpeak })}
+            ariaLabel="Hold to Read Aloud"
+          />
         </div>
 
         <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center justify-between">

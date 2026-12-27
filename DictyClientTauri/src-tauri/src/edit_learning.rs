@@ -187,9 +187,15 @@ pub fn finish(app: &tauri::AppHandle) {
     watcher::send(app, watcher::Command::Finish);
 }
 
+/// Reads the selected text of the app in front. Slow, so not for the main thread.
+pub fn selected_text() -> crate::paste::Selection {
+    watcher::selected_text()
+}
+
 #[cfg(windows)]
 mod watcher {
     use super::*;
+    use crate::paste::Selection;
     use crate::dictation_settings::learning_period;
     use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
     use std::sync::OnceLock;
@@ -286,6 +292,38 @@ mod watcher {
             automation.SetConnectionTimeout(APP_TIMEOUT_MS)?;
             automation.SetTransactionTimeout(APP_TIMEOUT_MS)?;
             Ok(automation)
+        }
+    }
+
+    pub fn selected_text() -> Selection {
+        match connect().and_then(|automation| read_selection(&automation)) {
+            Ok(selection) => selection,
+            Err(_) => Selection::Unknown,
+        }
+    }
+
+    fn read_selection(automation: &IUIAutomation2) -> Result<Selection> {
+        unsafe {
+            let element = automation.GetFocusedElement()?;
+            if element.CurrentIsPassword()?.as_bool() {
+                return Ok(Selection::Private);
+            }
+            if element.CurrentProcessId()? as u32 == std::process::id() {
+                return Ok(Selection::Unknown);
+            }
+            let pattern: IUIAutomationTextPattern =
+                element.GetCurrentPatternAs(UIA_TextPatternId)?;
+            let ranges = pattern.GetSelection()?;
+            let mut text = String::new();
+            for index in 0..ranges.Length()? {
+                text.push_str(&ranges.GetElement(index)?.GetText(-1)?.to_string());
+            }
+            // Some apps report an empty selection where they mean "not supported".
+            Ok(if text.trim().is_empty() {
+                Selection::Unknown
+            } else {
+                Selection::Text(text)
+            })
         }
     }
 
@@ -444,6 +482,10 @@ mod watcher {
 
 #[cfg(not(windows))]
 mod watcher {
+    pub fn selected_text() -> crate::paste::Selection {
+        crate::paste::Selection::Unknown
+    }
+
     pub enum Command {
         Start { text: String, period: u64, window: isize },
         Finish,

@@ -68,6 +68,22 @@
         "resizable": false,
         "center": true,
         "visible": false
+      },
+      {
+        "label": "player",
+        "title": "Dicty Player",
+        "url": "index.html?window=player",
+        "width": 460,
+        "height": 64,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focusable": false,
+        "resizable": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

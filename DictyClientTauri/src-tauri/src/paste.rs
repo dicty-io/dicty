@@ -277,6 +277,128 @@ async fn wait_for_modifiers_released() {
     }
 }
 
+/// The text selected in the app in front. Accessibility is asked first because that
+/// leaves the clipboard alone. Apps that don't support it get a copy command.
+///
+/// An error is a message for the user.
+pub async fn selected_text() -> Result<Option<String>, &'static str> {
+    let window = foreground_window();
+    let text = match tokio::task::spawn_blocking(crate::edit_learning::selected_text)
+        .await
+        .unwrap_or(Selection::Unknown)
+    {
+        Selection::Text(text) => Some(text),
+        Selection::Private => None,
+        Selection::Unknown => copy_selection(window).await?,
+    };
+    Ok(text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
+}
+
+fn foreground_window() -> isize {
+    #[cfg(target_os = "windows")]
+    return unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+    #[cfg(not(target_os = "windows"))]
+    0
+}
+
+#[cfg(target_os = "windows")]
+const CLIPBOARD_IN_THE_WAY: &str = "Dicty can't read this selection without losing what is on your clipboard. Copy some text first, then press the read-aloud shortcut again.";
+
+/// What accessibility says about the selection in the app in front
+pub enum Selection {
+    Text(String),
+    /// A password field, which Dicty never reads
+    Private,
+    Unknown,
+}
+
+/// Copies the selection, reads it and puts back what was on the clipboard before.
+/// Only `window` was checked for a password field, so no other window gets the copy.
+#[cfg(target_os = "windows")]
+async fn copy_selection(window: isize) -> Result<Option<String>, &'static str> {
+    use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber};
+
+    wait_for_modifiers_released().await;
+    let backup = tokio::task::spawn_blocking(ClipboardBackup::snapshot)
+        .await
+        .ok()
+        .flatten();
+    if backup.is_none() && unsafe { CountClipboardFormats() } != 0 {
+        return Err(CLIPBOARD_IN_THE_WAY);
+    }
+    if foreground_window() != window {
+        return Ok(None);
+    }
+    let before = unsafe { GetClipboardSequenceNumber() };
+    send_copy_keys();
+
+    // Nothing arrives when nothing is selected.
+    let mut has_copied = false;
+    for _ in 0..16 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
+        if unsafe { GetClipboardSequenceNumber() } != before {
+            has_copied = true;
+            break;
+        }
+    }
+    if !has_copied {
+        return Ok(None);
+    }
+    // The app may still be adding other formats.
+    tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    let text = tokio::task::spawn_blocking(move || {
+        let copied = unsafe { GetClipboardSequenceNumber() };
+        let text = Clipboard::new().and_then(|mut cb| cb.get_text()).ok();
+        // The user may have copied something else in the meantime.
+        if unsafe { GetClipboardSequenceNumber() } == copied {
+            let restored = match backup {
+                Some(backup) => backup.restore(),
+                None => Clipboard::new().and_then(|mut cb| cb.clear()),
+            };
+            if let Err(e) = restored {
+                eprintln!("[!] [CLIPBOARD] Could not restore the clipboard: {:?}", e);
+            }
+        }
+        text
+    });
+    Ok(text.await.ok().flatten())
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn copy_selection(_window: isize) -> Result<Option<String>, &'static str> {
+    Ok(None)
+}
+
+/// Sends Ctrl+Insert. It copies like Ctrl+C, but doesn't stop the running program
+/// when a terminal is in front.
+#[cfg(target_os = "windows")]
+fn send_copy_keys() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_INSERT,
+    };
+    let key = |key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    // Without the extended flag this is the 0 key of the number pad.
+    let inputs = [
+        key(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
+        key(VK_INSERT, KEYEVENTF_EXTENDEDKEY),
+        key(VK_INSERT, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        key(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// Simulates synthetic keystrokes to paste text into the active target application.
 /// On Windows, this translates to Win32 SendInput (Ctrl + V).
 #[tauri::command]

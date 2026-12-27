@@ -3,6 +3,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::read_aloud;
 use crate::dictation_settings;
 use crate::engine_http;
 
@@ -731,6 +732,8 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
         // leave the engine recording with nothing on screen.
         let start_client = engine_http::client(Duration::from_secs(10));
         let start_request = start_client.post(&start_url).query(&start_params);
+        // The read-aloud player pauses, so that its voice isn't recorded.
+        let _ = app.emit("dicty:recording-starting", ());
         match engine_http::send(start_request).await {
             Ok(resp) => {
                 if resp.status().is_success() {
@@ -1280,6 +1283,7 @@ pub fn setup_global_shortcuts(app: &AppHandle) -> Result<(), Box<dyn std::error:
             toggle: DEFAULT_TOGGLE_KEY.to_string(),
             pause: DEFAULT_PAUSE_KEY.to_string(),
             mode: DEFAULT_MODE_KEY.to_string(),
+            speak: DEFAULT_SPEAK_KEY.to_string(),
         },
     );
     for failure in failures {
@@ -1698,9 +1702,15 @@ static REQUIRE_DOUBLE_TAP_TOGGLE: AtomicBool = AtomicBool::new(false);
 static REQUIRE_DOUBLE_TAP_PAUSE: AtomicBool = AtomicBool::new(false);
 static REQUIRE_DOUBLE_TAP_MODE: AtomicBool = AtomicBool::new(false);
 
+static LAST_CUSTOM_SPEAK_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+static REQUIRE_DOUBLE_TAP_SPEAK: AtomicBool = AtomicBool::new(false);
+/// Read only while the key is held, instead of starting and stopping with a press
+static HOLD_TO_SPEAK: AtomicBool = AtomicBool::new(false);
+
 const DEFAULT_TOGGLE_KEY: &str = "ctrl+space";
 const DEFAULT_PAUSE_KEY: &str = "ctrl+shift+p";
 const DEFAULT_MODE_KEY: &str = "alt+shift+m";
+const DEFAULT_SPEAK_KEY: &str = "alt+shift+s";
 
 /// How close together two presses have to be to count as a double tap
 const DOUBLE_TAP_MS: u64 = 450;
@@ -1717,6 +1727,7 @@ struct ShortcutKeys {
     toggle: String,
     pause: String,
     mode: String,
+    speak: String,
 }
 
 /// A configured hotkey that Windows refused, usually because another app has it
@@ -1803,6 +1814,33 @@ fn apply_shortcuts(app: &AppHandle, keys: ShortcutKeys) -> Vec<ShortcutFailure> 
         note("mode", &keys.mode, result);
     }
 
+    if !keys.speak.trim().is_empty() {
+        let app_h = app.clone();
+        let result = register_single_shortcut(app, &keys.speak, move |state| {
+            let is_hold = HOLD_TO_SPEAK.load(Ordering::SeqCst);
+            if state != ShortcutState::Pressed {
+                read_aloud::mark_held(false);
+                if is_hold {
+                    read_aloud::stop(&app_h);
+                }
+                return;
+            }
+            if !passes_double_tap(&REQUIRE_DOUBLE_TAP_SPEAK, &LAST_CUSTOM_SPEAK_PRESS_MS) {
+                return;
+            }
+            let press = read_aloud::mark_held(true);
+            let h = app_h.clone();
+            tauri::async_runtime::spawn(async move {
+                if is_hold {
+                    read_aloud::hold_pressed(&h, press).await;
+                } else {
+                    read_aloud::toggle(&h).await;
+                }
+            });
+        });
+        note("speak", &keys.speak, result);
+    }
+
     // Registering it once tells us right away if another app already has the key.
     *PAUSE_KEY.lock().unwrap() = keys.pause.clone();
     note("pause", &keys.pause, set_pause_shortcut_active(app, true));
@@ -1842,14 +1880,18 @@ fn set_pause_shortcut_active(app: &AppHandle, active: bool) -> Result<(), String
 /// Tauri command to dynamically register custom user-configured hotkeys.
 /// Returns the ones that could not be registered.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn register_custom_hotkeys(
     app: AppHandle,
     toggle_key: Option<String>,
     pause_key: Option<String>,
     mode_key: Option<String>,
+    speak_key: Option<String>,
     double_tap_toggle: Option<bool>,
     double_tap_pause: Option<bool>,
     double_tap_mode: Option<bool>,
+    double_tap_speak: Option<bool>,
+    hold_to_speak: Option<bool>,
 ) -> Result<Vec<ShortcutFailure>, String> {
     if let Some(dt) = double_tap_toggle {
         REQUIRE_DOUBLE_TAP_TOGGLE.store(dt, Ordering::SeqCst);
@@ -1860,6 +1902,12 @@ pub async fn register_custom_hotkeys(
     if let Some(dt) = double_tap_mode {
         REQUIRE_DOUBLE_TAP_MODE.store(dt, Ordering::SeqCst);
     }
+    if let Some(dt) = double_tap_speak {
+        REQUIRE_DOUBLE_TAP_SPEAK.store(dt, Ordering::SeqCst);
+    }
+    if let Some(hold) = hold_to_speak {
+        HOLD_TO_SPEAK.store(hold, Ordering::SeqCst);
+    }
 
     let failures = apply_shortcuts(
         &app,
@@ -1867,6 +1915,7 @@ pub async fn register_custom_hotkeys(
             toggle: toggle_key.clone().unwrap_or_default(),
             pause: pause_key.clone().unwrap_or_default(),
             mode: mode_key.clone().unwrap_or_default(),
+            speak: speak_key.clone().unwrap_or_default(),
         },
     );
 
@@ -1874,6 +1923,7 @@ pub async fn register_custom_hotkeys(
         "toggle_key": toggle_key,
         "pause_key": pause_key,
         "mode_key": mode_key,
+        "speak_key": speak_key,
         "double_tap_toggle": double_tap_toggle,
         "double_tap_pause": double_tap_pause,
         "double_tap_mode": double_tap_mode,
@@ -1893,23 +1943,30 @@ pub fn pause_global_shortcuts(app: AppHandle) -> Result<(), String> {
 
 /// Re-registers global shortcuts after recording is finished or cancelled
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn resume_global_shortcuts(
     app: AppHandle,
     toggle_key: Option<String>,
     pause_key: Option<String>,
     mode_key: Option<String>,
+    speak_key: Option<String>,
     double_tap_toggle: Option<bool>,
     double_tap_pause: Option<bool>,
     double_tap_mode: Option<bool>,
+    double_tap_speak: Option<bool>,
+    hold_to_speak: Option<bool>,
 ) -> Result<Vec<ShortcutFailure>, String> {
     let failures = register_custom_hotkeys(
         app.clone(),
         toggle_key,
         pause_key,
         mode_key,
+        speak_key,
         double_tap_toggle,
         double_tap_pause,
         double_tap_mode,
+        double_tap_speak,
+        hold_to_speak,
     )
     .await?;
     println!("[*] [HOTKEY] Global shortcuts resumed");
