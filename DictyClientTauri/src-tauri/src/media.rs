@@ -1,256 +1,200 @@
-use std::sync::atomic::AtomicBool;
-#[cfg(target_os = "windows")]
-use std::sync::atomic::Ordering;
+//! Keeps other audio out of the way while Dicty records: pauses players, lowers
+//! or mutes the output, and puts back exactly what it changed afterwards.
 
-static WAS_MEDIA_PAUSED_BY_DICTY: AtomicBool = AtomicBool::new(false);
+use std::sync::Mutex;
+
+/// What Dicty changed, so that only that is undone.
+#[derive(Default)]
+struct Changes {
+    /// Media sessions (by app id) that were playing and that Dicty paused.
+    paused_apps: Vec<String>,
+    /// (volume before, volume Dicty set)
+    lowered: Option<(f32, f32)>,
+    muted: bool,
+}
+
+static CHANGES: Mutex<Option<Changes>> = Mutex::new(None);
 
 #[cfg(target_os = "windows")]
 mod win_media {
+    use windows::core::Result;
     use windows::Media::Control::{
-        GlobalSystemMediaTransportControlsSessionManager,
-        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        GlobalSystemMediaTransportControlsSessionManager as SessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-        VK_MEDIA_PLAY_PAUSE,
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
 
-    /// Sends a synthetic Win32 Media Play/Pause key event
-    pub fn send_media_play_pause_key() {
+    /// Pauses every session that is playing (Spotify, browsers, players) and
+    /// returns the ids of the ones that did pause.
+    pub fn pause_playing_sessions() -> Result<Vec<String>> {
+        let manager = SessionManager::RequestAsync()?.get()?;
+        let mut paused = Vec::new();
+        for session in manager.GetSessions()? {
+            let is_playing = session
+                .GetPlaybackInfo()
+                .and_then(|info| info.PlaybackStatus())
+                .map(|status| status == PlaybackStatus::Playing)
+                .unwrap_or(false);
+            if !is_playing {
+                continue;
+            }
+            let source = session.SourceAppUserModelId().unwrap_or_default().to_string();
+            if session.TryPauseAsync().and_then(|op| op.get()).unwrap_or(false) {
+                println!("[*] [MEDIA] Paused media playback in: {}", source);
+                paused.push(source);
+            }
+        }
+        Ok(paused)
+    }
+
+    /// Resumes only the given sessions, and only where they are still paused.
+    pub fn resume_sessions(apps: &[String]) -> Result<()> {
+        let manager = SessionManager::RequestAsync()?.get()?;
+        for session in manager.GetSessions()? {
+            let source = session.SourceAppUserModelId().unwrap_or_default().to_string();
+            if !apps.contains(&source) {
+                continue;
+            }
+            let is_paused = session
+                .GetPlaybackInfo()
+                .and_then(|info| info.PlaybackStatus())
+                .map(|status| status == PlaybackStatus::Paused)
+                .unwrap_or(false);
+            if is_paused {
+                println!("[*] [MEDIA] Resuming media playback in: {}", source);
+                let _ = session.TryPlayAsync().and_then(|op| op.get());
+            }
+        }
+        Ok(())
+    }
+
+    fn output_volume() -> Result<IAudioEndpointVolume> {
         unsafe {
-            let inputs = [
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_MEDIA_PLAY_PAUSE,
-                            wScan: 0,
-                            dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0),
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                },
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_MEDIA_PLAY_PAUSE,
-                            wScan: 0,
-                            dwFlags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                },
-            ];
-
-            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            // Already initialised on this thread is fine, so the result is ignored.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            devices
+                .GetDefaultAudioEndpoint(eRender, eConsole)?
+                .Activate(CLSCTX_ALL, None)
         }
     }
 
-    /// Checks if any GSMTC media session (Spotify, Chrome, Edge, YouTube, etc.) is actively playing
-    pub async fn is_any_media_playing() -> bool {
-        let async_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
-            Ok(op) => op,
-            Err(_) => return false,
-        };
-
-        let manager = match async_op.get() {
-            Ok(m) => m,
-            Err(_) => return false,
-        };
-
-        // Check current active session
-        if let Ok(session) = manager.GetCurrentSession() {
-            if let Ok(info) = session.GetPlaybackInfo() {
-                if let Ok(status) = info.PlaybackStatus() {
-                    if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        // Check all active media sessions
-        if let Ok(sessions) = manager.GetSessions() {
-            for session in sessions {
-                if let Ok(info) = session.GetPlaybackInfo() {
-                    if let Ok(status) = info.PlaybackStatus() {
-                        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-
-        false
+    pub fn get_volume() -> Result<f32> {
+        unsafe { output_volume()?.GetMasterVolumeLevelScalar() }
     }
 
-    /// Pauses any currently playing media sessions across Windows
-    pub async fn pause_background_media() -> bool {
-        let async_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
-            Ok(op) => op,
-            Err(e) => {
-                eprintln!("[*] [MEDIA] GSMTC RequestAsync error: {:?}. Using fallback key.", e);
-                send_media_play_pause_key();
-                return true;
-            }
-        };
-
-        let manager = match async_op.get() {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("[*] [MEDIA] GSMTC get manager error: {:?}. Using fallback key.", e);
-                send_media_play_pause_key();
-                return true;
-            }
-        };
-
-        let mut paused_any = false;
-
-        // Try pausing through sessions
-        if let Ok(sessions) = manager.GetSessions() {
-            for session in sessions {
-                if let Ok(info) = session.GetPlaybackInfo() {
-                    if let Ok(status) = info.PlaybackStatus() {
-                        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-                            let source = session.SourceAppUserModelId().unwrap_or_default();
-                            println!("[*] [MEDIA] Pausing active media playback in: {}", source);
-                            if let Ok(pause_op) = session.TryPauseAsync() {
-                                if let Ok(success) = pause_op.get() {
-                                    if success {
-                                        paused_any = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // If no session explicitly matched or current session was playing, try current session
-        if !paused_any {
-            if let Ok(current_session) = manager.GetCurrentSession() {
-                if let Ok(info) = current_session.GetPlaybackInfo() {
-                    if let Ok(status) = info.PlaybackStatus() {
-                        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
-                            let source = current_session.SourceAppUserModelId().unwrap_or_default();
-                            println!("[*] [MEDIA] Pausing current media session: {}", source);
-                            if let Ok(pause_op) = current_session.TryPauseAsync() {
-                                if let Ok(success) = pause_op.get() {
-                                    if success {
-                                        paused_any = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Fallback: If media seemed to be playing or if GSMTC didn't catch browser tabs,
-        // send media play/pause key if requested
-        if !paused_any {
-            println!("[*] [MEDIA] No GSMTC playing session detected. Broadcasting fallback media pause.");
-            send_media_play_pause_key();
-            paused_any = true;
-        }
-
-        paused_any
+    pub fn set_volume(level: f32) -> Result<()> {
+        unsafe { output_volume()?.SetMasterVolumeLevelScalar(level, std::ptr::null()) }
     }
 
-    /// Resumes previously paused media sessions
-    pub async fn resume_background_media() {
-        let async_op = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync() {
-            Ok(op) => op,
-            Err(e) => {
-                eprintln!("[*] [MEDIA] GSMTC RequestAsync error on resume: {:?}. Using fallback key.", e);
-                send_media_play_pause_key();
-                return;
-            }
-        };
+    pub fn is_muted() -> Result<bool> {
+        unsafe { Ok(output_volume()?.GetMute()?.as_bool()) }
+    }
 
-        let manager = match async_op.get() {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("[*] [MEDIA] GSMTC get manager error on resume: {:?}. Using fallback key.", e);
-                send_media_play_pause_key();
-                return;
-            }
-        };
+    pub fn set_muted(muted: bool) -> Result<()> {
+        unsafe { output_volume()?.SetMute(muted, std::ptr::null()) }
+    }
+}
 
-        let mut resumed_any = false;
-
-        if let Ok(sessions) = manager.GetSessions() {
-            for session in sessions {
-                if let Ok(info) = session.GetPlaybackInfo() {
-                    if let Ok(status) = info.PlaybackStatus() {
-                        // Resume paused sessions that have controls
-                        if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused {
-                            let source = session.SourceAppUserModelId().unwrap_or_default();
-                            println!("[*] [MEDIA] Resuming media playback in: {}", source);
-                            if let Ok(play_op) = session.TryPlayAsync() {
-                                if let Ok(success) = play_op.get() {
-                                    if success {
-                                        resumed_any = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+#[cfg(target_os = "windows")]
+fn apply(behavior: &str) -> Changes {
+    let mut changes = Changes::default();
+    let result = match behavior {
+        "keep_playing" => Ok(()),
+        "lower" => win_media::get_volume().and_then(|before| {
+            let lowered = (before * 0.2).max(0.05).min(before);
+            win_media::set_volume(lowered)?;
+            changes.lowered = Some((before, lowered));
+            Ok(())
+        }),
+        "mute" => win_media::is_muted().and_then(|already| {
+            if !already {
+                win_media::set_muted(true)?;
+                changes.muted = true;
             }
+            Ok(())
+        }),
+        _ => win_media::pause_playing_sessions().map(|apps| changes.paused_apps = apps),
+    };
+    if let Err(e) = result {
+        eprintln!("[!] [MEDIA] Could not apply '{}': {:?}", behavior, e);
+    }
+    changes
+}
+
+#[cfg(target_os = "windows")]
+fn undo(changes: Changes, resume_players: bool) {
+    if let Some((before, lowered)) = changes.lowered {
+        // Leave the volume alone if the user changed it while recording.
+        let untouched = win_media::get_volume()
+            .map(|now| (now - lowered).abs() < 0.02)
+            .unwrap_or(false);
+        if untouched {
+            let _ = win_media::set_volume(before);
         }
-
-        if !resumed_any {
-            if let Ok(current_session) = manager.GetCurrentSession() {
-                if let Ok(play_op) = current_session.TryPlayAsync() {
-                    if let Ok(success) = play_op.get() {
-                        if success {
-                            resumed_any = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if !resumed_any {
-            println!("[*] [MEDIA] Fallback: Broadcasting media play/pause key to resume playback.");
-            send_media_play_pause_key();
+    }
+    if changes.muted {
+        let _ = win_media::set_muted(false);
+    }
+    if resume_players && !changes.paused_apps.is_empty() {
+        if let Err(e) = win_media::resume_sessions(&changes.paused_apps) {
+            eprintln!("[!] [MEDIA] Could not resume playback: {:?}", e);
         }
     }
 }
 
-/// Call when voice recording starts
-pub async fn pause_media_if_playing() {
-    #[cfg(target_os = "windows")]
-    {
-        // Check if audio is currently playing before pausing
-        let is_playing = win_media::is_any_media_playing().await;
-        println!("[*] [MEDIA] Detected active media playing: {}", is_playing);
-        
-        if is_playing {
-            WAS_MEDIA_PAUSED_BY_DICTY.store(true, Ordering::SeqCst);
-            win_media::pause_background_media().await;
-        } else {
-            WAS_MEDIA_PAUSED_BY_DICTY.store(false, Ordering::SeqCst);
+#[cfg(not(target_os = "windows"))]
+fn apply(_behavior: &str) -> Changes {
+    Changes::default()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn undo(changes: Changes, resume_players: bool) {
+    let _ = (changes.paused_apps, changes.lowered, changes.muted, resume_players);
+}
+
+/// Call when voice recording starts. `still_recording` is checked under the same
+/// lock that `restore` takes, so a recording that already ended is never followed
+/// by a late pause that nothing would undo.
+pub async fn quiet_for_recording<F>(behavior: String, still_recording: F)
+where
+    F: Fn() -> bool + Send + 'static,
+{
+    if matches!(behavior.as_str(), "lower" | "mute") {
+        // Let the start cue be heard first.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut guard = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() || !still_recording() {
+            return;
         }
+        *guard = Some(apply(&behavior));
+    })
+    .await;
+}
+
+fn restore_blocking(resume_players: bool) {
+    let mut guard = CHANGES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(changes) = guard.take() {
+        undo(changes, resume_players);
     }
 }
 
-/// Call when voice recording stops
-pub async fn resume_media_if_needed() {
-    #[cfg(target_os = "windows")]
-    {
-        if WAS_MEDIA_PAUSED_BY_DICTY.swap(false, Ordering::SeqCst) {
-            println!("[*] [MEDIA] Resuming background media that was paused by Dicty...");
-            win_media::resume_background_media().await;
-        } else {
-            println!("[*] [MEDIA] No media was paused by Dicty during this recording. Skipping resume.");
-        }
-    }
+/// Call when voice recording stops, is cancelled or fails to start
+pub async fn restore(resume_players: bool) {
+    let _ = tokio::task::spawn_blocking(move || restore_blocking(resume_players)).await;
+}
+
+/// Call when the app quits, so the output never stays muted or lowered. Runs on
+/// its own thread because the main thread uses a different COM apartment.
+pub fn restore_on_exit() {
+    let _ = std::thread::spawn(|| restore_blocking(true)).join();
 }

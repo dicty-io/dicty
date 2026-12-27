@@ -233,7 +233,7 @@ export const getStoredProfiles = (): ProfileItem[] => {
   return DEFAULT_PROFILES;
 };
 
-export const syncProfilesToRust = (profs: ProfileItem[]) => {
+export const syncProfilesToRust = async (profs: ProfileItem[]): Promise<void> => {
   try {
     const payload = profs.map((p) => ({
       id: p.id,
@@ -245,10 +245,10 @@ export const syncProfilesToRust = (profs: ProfileItem[]) => {
       tags: p.tags || [],
       target_apps: p.targetApps || [],
     }));
-    invoke("sync_profiles", { profiles: payload }).catch((err) => {
-      console.warn("Failed to sync profiles to Rust backend:", err);
-    });
-  } catch {}
+    await invoke("sync_profiles", { profiles: payload });
+  } catch (err) {
+    console.warn("Failed to sync profiles to Rust backend:", err);
+  }
 };
 
 export const saveStoredProfiles = (profs: ProfileItem[]) => {

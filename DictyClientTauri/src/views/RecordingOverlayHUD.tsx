@@ -44,6 +44,7 @@ export const RecordingOverlayHUD: React.FC = () => {
   const [isHovered, setIsHovered] = useState(false);
   const [volumePulse, setVolumePulse] = useState(0.6);
   const [isMicMuted, setIsMicMuted] = useState(false);
+  const [escapeProgress, setEscapeProgress] = useState(0);
   const [isTogglingMute, setIsTogglingMute] = useState(false);
 
   const isMeetingMode = activeMode === "meeting" || activeMode === "focused_meeting";
@@ -344,6 +345,19 @@ export const RecordingOverlayHUD: React.FC = () => {
     };
   }, [profiles]);
 
+  // Esc cancels only after being held, so show how far along that is
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<{ progress: number }>("dicty:escape-hold", (event) => {
+      setEscapeProgress(Math.min(1, Math.max(0, event.payload?.progress || 0)));
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
   // 4. Audio volume equalizer simulation (only pulses when active & not paused)
   useEffect(() => {
     if (!isRecording || isPaused || isProcessing) return;
@@ -425,7 +439,7 @@ export const RecordingOverlayHUD: React.FC = () => {
     }
   };
 
-  // Auto-reset processing state if backend takes more than 45s
+  // Safety net if the native layer never reports back (it gives up after 10 minutes)
   useEffect(() => {
     if (!isProcessing) return;
     const timeout = setTimeout(() => {
@@ -433,7 +447,7 @@ export const RecordingOverlayHUD: React.FC = () => {
       setIsProcessing(false);
       setElapsed(0);
       setPartialText("");
-    }, 45000);
+    }, 630000);
     return () => clearTimeout(timeout);
   }, [isProcessing]);
 
@@ -555,19 +569,11 @@ export const RecordingOverlayHUD: React.FC = () => {
   // 8. Keyboard shortcut listeners while overlay window is focused
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        handleCancelRecording();
-      } else if (
-        matchesShortcut(e, pauseKeyRef.current) ||
-        e.key === "F7" ||
-        (e.altKey && (e.key === "p" || e.key === "P"))
-      ) {
+      // Esc is not handled here: the native layer cancels when it is held.
+      if (matchesShortcut(e, pauseKeyRef.current)) {
         e.preventDefault();
         handleTogglePause();
-      } else if (
-        matchesShortcut(e, toggleKeyRef.current) ||
-        e.key === "F8"
-      ) {
+      } else if (matchesShortcut(e, toggleKeyRef.current)) {
         e.preventDefault();
         handleStopRecording();
       } else if (matchesShortcut(e, modeKeyRef.current)) {
@@ -702,7 +708,9 @@ export const RecordingOverlayHUD: React.FC = () => {
                 {profileMeta.letter}
               </button>
 
-              {backendError ? (
+              {escapeProgress > 0 ? (
+                <span className="text-[10px] font-medium text-red-200 whitespace-nowrap">Hold Esc to cancel</span>
+              ) : backendError ? (
                 <div className="flex items-center gap-1.5 text-xs text-red-300">
                   <AlertCircle className="w-3.5 h-3.5 text-red-400 flex-shrink-0" />
                   <span className="text-[10px] font-medium truncate max-w-[160px]">{backendError}</span>
@@ -842,7 +850,17 @@ export const RecordingOverlayHUD: React.FC = () => {
 
         {/* Center Row: Dynamic Equalizer Waveform / Frozen Equalizer / Live Transcription */}
         <div data-tauri-drag-region onMouseDown={handleDragMouseDown} className="flex-1 min-h-0 flex flex-col items-center justify-center my-0.5">
-          {backendError ? (
+          {escapeProgress > 0 ? (
+            <div className="w-full max-w-[220px] space-y-1.5 text-center">
+              <span className="text-[11px] font-medium text-red-200">Keep holding Esc to cancel</span>
+              <div className="h-1 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full bg-red-400 rounded-full transition-[width] duration-75"
+                  style={{ width: `${escapeProgress * 100}%` }}
+                />
+              </div>
+            </div>
+          ) : backendError ? (
             <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-xs max-w-full">
               <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
               <span className="text-[11px] font-medium leading-tight truncate">{backendError}</span>

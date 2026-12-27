@@ -96,6 +96,24 @@ pub fn capture_foreground_window() -> Option<TargetAppInfo> {
     }
 }
 
+/// Follows the user to another app they switched to while recording. Dicty's own
+/// windows (the overlay, the mode switcher) never replace the target.
+pub fn recapture_foreground_window() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let previous = TARGET_HWND.load(std::sync::atomic::Ordering::SeqCst);
+        if pid != 0 && pid != std::process::id() && hwnd.0 as isize != previous {
+            capture_foreground_window();
+        }
+    }
+}
+
 #[tauri::command]
 pub fn get_foreground_app() -> Result<Option<TargetAppInfo>, String> {
     let guard = CURRENT_TARGET_APP.lock().unwrap();
@@ -120,7 +138,9 @@ pub fn restore_foreground_window() {
         if raw != 0 {
             unsafe {
                 let hwnd = windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void);
-                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+                if windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != hwnd {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+                }
             }
         }
     }
@@ -154,6 +174,95 @@ pub async fn copy_and_paste(text: String) -> Result<(), String> {
     simulate_paste().await
 }
 
+/// What the user had on the clipboard before Dicty used it to paste
+enum ClipboardBackup {
+    Files(Vec<std::path::PathBuf>),
+    Image(arboard::ImageData<'static>),
+    Text { text: String, html: Option<String> },
+}
+
+impl ClipboardBackup {
+    fn snapshot() -> Option<Self> {
+        let mut clipboard = Clipboard::new().ok()?;
+        if let Ok(files) = clipboard.get().file_list() {
+            if !files.is_empty() {
+                return Some(Self::Files(files));
+            }
+        }
+        if let Ok(text) = clipboard.get_text() {
+            let html = clipboard.get().html().ok();
+            return Some(Self::Text { text, html });
+        }
+        clipboard.get_image().ok().map(Self::Image)
+    }
+
+    fn restore(self) -> Result<(), arboard::Error> {
+        let mut clipboard = Clipboard::new()?;
+        match self {
+            Self::Files(files) => clipboard.set().file_list(&files),
+            Self::Image(image) => clipboard.set_image(image),
+            Self::Text {
+                text,
+                html: Some(html),
+            } => clipboard.set_html(html, Some(text)),
+            Self::Text { text, html: None } => clipboard.set_text(text),
+        }
+    }
+}
+
+/// How long the target app gets to read the clipboard before it is put back
+const CLIPBOARD_RESTORE_DELAY_MS: u64 = 500;
+
+/// Pastes the text, then puts back what was on the clipboard before
+pub async fn copy_and_paste_restoring(text: String) -> Result<(), String> {
+    let backup = tokio::task::spawn_blocking(ClipboardBackup::snapshot)
+        .await
+        .ok()
+        .flatten();
+    copy_and_paste(text.clone()).await?;
+
+    if let Some(backup) = backup {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(tokio::time::Duration::from_millis(
+                CLIPBOARD_RESTORE_DELAY_MS,
+            ))
+            .await;
+            let _ = tokio::task::spawn_blocking(move || {
+                // The user may have copied something else in the meantime.
+                let is_ours = Clipboard::new()
+                    .and_then(|mut cb| cb.get_text())
+                    .map(|now| now == text)
+                    .unwrap_or(false);
+                if is_ours {
+                    if let Err(e) = backup.restore() {
+                        eprintln!("[!] [CLIPBOARD] Could not restore the clipboard: {:?}", e);
+                    }
+                }
+            })
+            .await;
+        });
+    }
+    Ok(())
+}
+
+/// Waits until the user lets go of the hotkey's modifiers. Ctrl+V sent while Shift
+/// or Alt is still down reaches the app as a different shortcut.
+#[cfg(target_os = "windows")]
+async fn wait_for_modifiers_released() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+    for _ in 0..40 {
+        let is_held = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|key| unsafe { GetAsyncKeyState(key.0 as i32) } < 0);
+        if !is_held {
+            return;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(25)).await;
+    }
+}
+
 /// Simulates synthetic keystrokes to paste text into the active target application.
 /// On Windows, this translates to Win32 SendInput (Ctrl + V).
 #[tauri::command]
@@ -165,6 +274,7 @@ pub async fn simulate_paste() -> Result<(), String> {
             VIRTUAL_KEY, VK_CONTROL,
         };
 
+        wait_for_modifiers_released().await;
         restore_foreground_window();
 
         // Sleep briefly to let the target application regain key focus

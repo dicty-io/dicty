@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { dictationSettings, useDictationSettings } from "../services/dictationSettings";
 import { engineApi } from "../services/engineApi";
 import { getProviderIcon } from "../components/BrandIcons";
 import { OpenRouterExplorerModal } from "../components/OpenRouterExplorerModal";
@@ -677,8 +678,18 @@ export const ModelsView: React.FC = () => {
       return false;
     }
   });
-  const [spokenLanguage, setSpokenLanguage] = useState<string>("auto");
-  const [keepModelInRam, setKeepModelInRam] = useState<boolean>(true);
+  const { language: spokenLanguage } = useDictationSettings();
+  const setSpokenLanguage = (language: string) => dictationSettings.update({ language });
+  const [keepModelInRam, setKeepModelInRamState] = useState<boolean>(
+    () => localStorage.getItem("dicty_keep_model_in_ram") !== "false"
+  );
+  const setKeepModelInRam = (keep: boolean) => {
+    setKeepModelInRamState(keep);
+    engineApi
+      .setKeepModelLoaded(keep)
+      .then(() => localStorage.setItem("dicty_keep_model_in_ram", String(keep)))
+      .catch(() => setKeepModelInRamState(!keep));
+  };
   const [activeTooltip, setActiveTooltip] = useState<string | null>(null);
 
   const fetchLiveModels = async () => {

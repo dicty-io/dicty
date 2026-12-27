@@ -3,6 +3,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+use crate::dictation_settings;
 use crate::engine_http;
 
 use std::collections::HashMap;
@@ -277,10 +278,108 @@ static IS_FLOW_BUSY: AtomicBool = AtomicBool::new(false);
 static LAST_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_PAUSE_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
 
+/// Changes whenever a recording starts or is cancelled. Work that belongs to an
+/// older session (a late transcript, a media pause, the Esc watcher) stops when
+/// its number is no longer the current one.
+static SESSION_ID: AtomicU64 = AtomicU64::new(0);
+static IS_PROCESSING_LOCAL: AtomicBool = AtomicBool::new(false);
+
+/// Push-to-talk: the hotkey is down and the recording should end with it.
+static HOLD_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Push-to-talk: the key was released while the recording was still starting.
+static STOP_AFTER_START: AtomicBool = AtomicBool::new(false);
+
+/// How long Esc has to be held to cancel, the same as on macOS.
+const ESCAPE_HOLD_MS: u128 = 2000;
+/// Shorter presses are ordinary Esc use in other apps and show nothing.
+const ESCAPE_HINT_MS: u128 = 250;
+
+fn is_session_recording(session: u64) -> bool {
+    SESSION_ID.load(Ordering::SeqCst) == session && IS_RECORDING_LOCAL.load(Ordering::SeqCst)
+}
+
+fn is_session_active(session: u64) -> bool {
+    SESSION_ID.load(Ordering::SeqCst) == session
+        && (IS_RECORDING_LOCAL.load(Ordering::SeqCst) || IS_PROCESSING_LOCAL.load(Ordering::SeqCst))
+}
+
+fn hide_overlay(app: &AppHandle) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+}
+
+#[cfg(windows)]
+fn is_escape_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 }
+}
+
+#[cfg(not(windows))]
+fn is_escape_down() -> bool {
+    false
+}
+
+/// Cancels the session when the user holds Esc. The key is only watched, never
+/// taken: a short press still reaches the app in front and cancels nothing here.
+fn spawn_escape_watcher(app: AppHandle, session: u64) {
+    tauri::async_runtime::spawn(async move {
+        let mut held_since: Option<Instant> = None;
+        let mut is_hint_shown = false;
+        while is_session_active(session) {
+            if is_escape_down() {
+                let held_ms = held_since.get_or_insert_with(Instant::now).elapsed().as_millis();
+                if held_ms >= ESCAPE_HOLD_MS {
+                    cancel_recording_flow(&app).await;
+                    break;
+                }
+                if held_ms >= ESCAPE_HINT_MS {
+                    is_hint_shown = true;
+                    let progress = held_ms as f64 / ESCAPE_HOLD_MS as f64;
+                    let _ = app.emit(
+                        "dicty:escape-hold",
+                        serde_json::json!({ "progress": progress }),
+                    );
+                }
+            } else {
+                held_since = None;
+                if is_hint_shown {
+                    is_hint_shown = false;
+                    let _ = app.emit("dicty:escape-hold", serde_json::json!({ "progress": 0.0 }));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if is_hint_shown {
+            let _ = app.emit("dicty:escape-hold", serde_json::json!({ "progress": 0.0 }));
+        }
+    });
+}
+
+/// Tells the engine how long the user waited from stop to pasted text (Insights)
+fn report_latency(json: &serde_json::Value, end_to_end_ms: u128, pasted: bool) {
+    let Some(metrics_id) = json.get("metrics_id").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let url = engine_http::url(&format!("/metrics/{}/latency", metrics_id));
+    let body = serde_json::json!({ "end_to_end_ms": end_to_end_ms as u64, "pasted": pasted });
+    tauri::async_runtime::spawn(async move {
+        let client = engine_http::client(Duration::from_secs(5));
+        let _ = engine_http::send(client.post(&url).json(&body)).await;
+    });
+}
+
 struct BusyGuard;
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         IS_FLOW_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+struct ProcessingGuard;
+impl Drop for ProcessingGuard {
+    fn drop(&mut self) {
+        IS_PROCESSING_LOCAL.store(false, Ordering::SeqCst);
     }
 }
 
@@ -406,12 +505,55 @@ pub async fn trigger_mode_switch_shortcut(app: &AppHandle) {
 ///    resumes background media if Dicty paused it, and hides the overlay window
 /// 6. Prints full terminal latency breakdown for debugging
 pub async fn toggle_recording_flow(app: &AppHandle) {
+    run_recording_flow(app, Trigger::Toggle).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trigger {
+    /// Start when idle, stop when recording
+    Toggle,
+    /// Push-to-talk key went down
+    HoldPress,
+    /// Push-to-talk key came up
+    HoldRelease,
+}
+
+/// Push-to-talk press: starts a recording that ends when the key is released.
+/// Stops one that was started another way (tray, overlay, toggle).
+async fn hold_pressed(app: &AppHandle) {
+    if IS_RECORDING_LOCAL.load(Ordering::SeqCst) {
+        run_recording_flow(app, Trigger::Toggle).await;
+        return;
+    }
+    run_recording_flow(app, Trigger::HoldPress).await;
+    // The key can come up before the engine has opened the microphone.
+    if STOP_AFTER_START.swap(false, Ordering::SeqCst) && IS_RECORDING_LOCAL.load(Ordering::SeqCst) {
+        run_recording_flow(app, Trigger::HoldRelease).await;
+    }
+}
+
+async fn hold_released(app: &AppHandle) {
+    if !HOLD_ACTIVE.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    // Set before looking at the busy flag, so a start that is just finishing
+    // still sees it. hold_pressed() then does the stop.
+    STOP_AFTER_START.store(true, Ordering::SeqCst);
+    if IS_FLOW_BUSY.load(Ordering::SeqCst) {
+        return;
+    }
+    if STOP_AFTER_START.swap(false, Ordering::SeqCst) && IS_RECORDING_LOCAL.load(Ordering::SeqCst) {
+        run_recording_flow(app, Trigger::HoldRelease).await;
+    }
+}
+
+async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
     let prev_ms = LAST_TRIGGER_MS.load(Ordering::SeqCst);
-    if now_ms.saturating_sub(prev_ms) < 350 {
+    if trigger == Trigger::Toggle && now_ms.saturating_sub(prev_ms) < 350 {
         println!("[*] [HOTKEY] Debounced rapid duplicate trigger (<350ms)");
         return;
     }
@@ -476,6 +618,14 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
             (id.to_string(), name.to_string(), mode.to_string())
         }
     };
+    match trigger {
+        Trigger::HoldPress if is_rec => return,
+        Trigger::HoldRelease if !is_rec => return,
+        _ => {}
+    }
+
+    let settings = dictation_settings::current();
+    let active_model = get_profile_model(&profile_id);
     let active_format_style = get_profile_format_style(&profile_id);
     let active_custom_prompt = get_profile_custom_prompt(&profile_id);
     let active_tags = get_profile_tags(&profile_id).join(",");
@@ -484,33 +634,50 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
         // --- START RECORDING ---
         let target_app = crate::paste::capture_foreground_window();
 
-        // Auto-pause background music/media asynchronously in background so audio start is instantaneous.
-        // Note: System audio modes (meeting, focused_meeting) must never pause media,
-        // because they record active meetings (Zoom, Google Meet, browser, etc.)!
+        let session = SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
         let is_system_audio_mode = active_mode == "meeting" || active_mode == "focused_meeting";
-        if !is_system_audio_mode {
-            tauri::async_runtime::spawn(async {
-                crate::media::pause_media_if_playing().await;
-            });
-        }
 
-        let mut start_params = vec![format!("mode={}", active_mode)];
+        let mut start_params = vec![("mode".to_string(), active_mode.clone())];
+        start_params.extend(settings.start_params(&profile_id, &active_model));
         if let Some(ref app_info) = target_app {
-            start_params.push(format!("app_id={}", app_info.app_id));
+            start_params.push(("app_id".to_string(), app_info.app_id.clone()));
         }
         if let Some(ref override_mode) = *RECORDING_OVERRIDE_MODE.lock().unwrap() {
-            start_params.push(format!("mode_override={}", override_mode));
+            start_params.push(("mode_override".to_string(), override_mode.clone()));
         }
         if MANUAL_OVERRIDE_ACTIVE.load(Ordering::SeqCst) {
-            start_params.push("manual_override_active=true".to_string());
+            start_params.push(("manual_override_active".to_string(), "true".to_string()));
         }
-        let start_url = engine_http::url(&format!("/recording/start?{}", start_params.join("&")));
-        match engine_http::send(fast_client.post(&start_url)).await {
+        let start_url = engine_http::url("/recording/start");
+        // Opening a Bluetooth microphone can take seconds. Giving up early would
+        // leave the engine recording with nothing on screen.
+        let start_client = engine_http::client(Duration::from_secs(10));
+        let start_request = start_client.post(&start_url).query(&start_params);
+        match engine_http::send(start_request).await {
             Ok(resp) => {
                 if resp.status().is_success() {
+                    if SESSION_ID.load(Ordering::SeqCst) != session {
+                        // Cancelled while the engine was still opening the microphone.
+                        let cancel_url = engine_http::url("/recording/cancel");
+                        let _ = engine_http::send(start_client.post(&cancel_url)).await;
+                        return;
+                    }
                     IS_RECORDING_LOCAL.store(true, Ordering::SeqCst);
                     IS_PAUSED_LOCAL.store(false, Ordering::SeqCst);
                     println!("\n[*] [DICTATION TRIGGER] >>> RECORDING STARTED (Target Window Captured, Mode: {} [{}]) <<<", profile_name, active_mode);
+
+                    // Quiet other audio in the background so the start stays instant. System
+                    // audio modes (meeting, focused_meeting) must never do this, because they
+                    // record what is playing (Zoom, Google Meet, browser, etc.)!
+                    if !is_system_audio_mode {
+                        let behavior = settings.media_behavior.clone();
+                        tauri::async_runtime::spawn(crate::media::quiet_for_recording(
+                            behavior,
+                            move || is_session_recording(session),
+                        ));
+                    }
+                    let _ = set_pause_shortcut_active(app, true);
+                    spawn_escape_watcher(app.clone(), session);
 
                     // Play native audio cue for recording start immediately
                     crate::sound::play_recording_sound(true);
@@ -583,12 +750,30 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
         }
     } else {
         // --- STOP RECORDING & INFER ---
+        let session = SESSION_ID.load(Ordering::SeqCst);
+        HOLD_ACTIVE.store(false, Ordering::SeqCst);
+        IS_PROCESSING_LOCAL.store(true, Ordering::SeqCst);
+        let _processing = ProcessingGuard;
+        // The text goes where the user is now, not where they were at the start.
+        crate::paste::recapture_foreground_window();
+
         // Immediately mark local state as stopped so subsequent triggers won't race
         IS_RECORDING_LOCAL.store(false, Ordering::SeqCst);
         IS_PAUSED_LOCAL.store(false, Ordering::SeqCst);
 
-        // Play native audio cue for recording stop immediately
-        crate::sound::play_recording_sound(false);
+        // Put other audio back in the background (does nothing if nothing was changed).
+        // The stop cue waits for that when the output itself was lowered or muted.
+        let is_output_quiet = matches!(settings.media_behavior.as_str(), "lower" | "mute");
+        if !is_output_quiet {
+            crate::sound::play_recording_sound(false);
+        }
+        let resume_media = settings.resume_media;
+        tauri::async_runtime::spawn(async move {
+            crate::media::restore(resume_media).await;
+            if is_output_quiet {
+                crate::sound::play_recording_sound(false);
+            }
+        });
 
         let _ = app.emit(
             "dicty:recording-state-changed",
@@ -601,20 +786,14 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
             }),
         );
 
-        // Resume background media asynchronously in background if not in meeting mode
-        let is_system_audio_mode = active_mode == "meeting" || active_mode == "focused_meeting";
-        if !is_system_audio_mode {
-            tauri::async_runtime::spawn(async {
-                crate::media::resume_media_if_needed().await;
-            });
-        }
+        let _ = set_pause_shortcut_active(app, false);
 
         println!("\n[*] [DICTATION TRIGGER] >>> RECORDING STOPPED. Processing transcription (Mode: {}, Style: {})... <<<", active_mode, active_format_style);
         let t_stop_0 = Instant::now();
         let stop_url = engine_http::url("/recording/stop");
 
-        // Dedicated client with 60-second timeout for Whisper AI transcription inference
-        let infer_client = engine_http::client(Duration::from_secs(60));
+        // Long recordings on a slow PC take minutes to transcribe. Same limit as macOS.
+        let infer_client = engine_http::client(Duration::from_secs(600));
 
         let mut form_params = vec![
             ("mode".to_string(), active_mode.to_string()),
@@ -623,6 +802,7 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                 active_format_style.clone(),
             ),
         ];
+        form_params.extend(settings.stop_params(&profile_id, &active_mode, &active_model));
         if !active_custom_prompt.is_empty() {
             form_params.push(("custom_prompt".to_string(), active_custom_prompt));
         }
@@ -658,6 +838,12 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
         let res = engine_http::send(infer_client.post(&stop_url).form(&form_params)).await;
         let t_backend_ms = t_stop_0.elapsed().as_millis();
 
+        if SESSION_ID.load(Ordering::SeqCst) != session {
+            // Cancelled while transcribing. cancel_recording_flow() already updated the UI.
+            println!("[*] [DICTATION TRIGGER] Transcript discarded: session was cancelled");
+            return;
+        }
+
         match res {
             Ok(resp) => {
                 let status_code = resp.status();
@@ -679,13 +865,23 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                             "error": format!("Backend error (HTTP {}): {}", status_code, err_body)
                         }),
                     );
-                    if let Some(overlay) = app.get_webview_window("overlay") {
-                        let _ = overlay.hide();
-                    }
+                    hide_overlay(app);
                     return;
                 }
 
                 if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if json.get("status").and_then(|v| v.as_str()) == Some("error") {
+                        let message = json
+                            .get("message")
+                            .or_else(|| json.get("error"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Transcription failed. Saved to History.");
+                        let _ = app
+                            .emit("dicty:backend-error", serde_json::json!({ "error": message }));
+                    }
+                    // Librarian thoughts go to the review queue, not into the app in front.
+                    let is_librarian =
+                        json.get("mode").and_then(|v| v.as_str()) == Some("librarian");
                     let text = json
                         .get("text")
                         .and_then(|t| t.as_str())
@@ -693,10 +889,20 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                         .to_string();
                     if !text.is_empty() {
                         let t_paste_0 = Instant::now();
-                        let paste_res = crate::paste::copy_and_paste(text.clone()).await;
+                        let should_paste = settings.auto_paste && !is_librarian;
+                        let paste_res = if should_paste && settings.restore_clipboard {
+                            crate::paste::copy_and_paste_restoring(text.clone()).await
+                        } else if should_paste {
+                            crate::paste::copy_and_paste(text.clone()).await
+                        } else if is_librarian {
+                            Ok(())
+                        } else {
+                            crate::paste::copy_to_clipboard(text.clone()).await
+                        };
                         let t_paste_ms = t_paste_0.elapsed().as_millis();
                         let t_total_ms = t_stop_0.elapsed().as_millis();
 
+                        report_latency(&json, t_total_ms, should_paste && paste_res.is_ok());
                         if let Err(ref pe) = paste_res {
                             eprintln!("[!] [DICTATION TRIGGER] Paste error: {}", pe);
                         }
@@ -744,17 +950,14 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                             let _ = app.emit("dicty:app-rule-suggestion", sug.clone());
                         }
 
-                        *RECORDING_OVERRIDE_MODE.lock().unwrap() = None;
-                        let scope = OVERRIDE_SCOPE.lock().unwrap().clone();
-                        if scope.is_empty() || scope == "recording" {
-                            MANUAL_OVERRIDE_ACTIVE.store(false, Ordering::SeqCst);
-                        }
+                        clear_recording_override();
                     } else {
                         let msg = json
                             .get("message")
                             .and_then(|m| m.as_str())
                             .unwrap_or("Empty or ignored audio");
                         println!("[*] [DICTATION TRIGGER] Finished with no text: {}", msg);
+                        clear_recording_override();
                         let _ = app.emit(
                             "dicty:recording-state-changed",
                             serde_json::json!({
@@ -779,9 +982,7 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                 }
 
                 // Hide floating HUD recording overlay once transcription & paste are done
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    let _ = overlay.hide();
-                }
+                hide_overlay(app);
             }
             Err(e) => {
                 eprintln!("[!] [DICTATION TRIGGER] Stop request failed: {:?}", e);
@@ -794,11 +995,18 @@ pub async fn toggle_recording_flow(app: &AppHandle) {
                         "error": e.to_string()
                     }),
                 );
-                if let Some(overlay) = app.get_webview_window("overlay") {
-                    let _ = overlay.hide();
-                }
+                hide_overlay(app);
             }
         }
+    }
+}
+
+/// A mode picked for one recording ends with that recording
+fn clear_recording_override() {
+    *RECORDING_OVERRIDE_MODE.lock().unwrap() = None;
+    let scope = OVERRIDE_SCOPE.lock().unwrap().clone();
+    if scope.is_empty() || scope == "recording" {
+        MANUAL_OVERRIDE_ACTIVE.store(false, Ordering::SeqCst);
     }
 }
 
@@ -858,23 +1066,26 @@ pub async fn toggle_pause_flow(app: &AppHandle) {
     }
 }
 
-/// Executes native cancel recording flow:
+/// Executes native cancel recording flow. Works while recording and while the text
+/// is still being processed: the new session number discards the late transcript.
 pub async fn cancel_recording_flow(app: &AppHandle) {
+    SESSION_ID.fetch_add(1, Ordering::SeqCst);
+    HOLD_ACTIVE.store(false, Ordering::SeqCst);
+    STOP_AFTER_START.store(false, Ordering::SeqCst);
     IS_RECORDING_LOCAL.store(false, Ordering::SeqCst);
     IS_PAUSED_LOCAL.store(false, Ordering::SeqCst);
+    let _ = set_pause_shortcut_active(app, false);
+    clear_recording_override();
+    hide_overlay(app);
+
+    // Put other audio back if Dicty changed it
+    let resume_media = dictation_settings::current().resume_media;
+    tauri::async_runtime::spawn(crate::media::restore(resume_media));
 
     let client = engine_http::client(Duration::from_secs(5));
 
     let cancel_url = engine_http::url("/recording/cancel");
     let _ = engine_http::send(client.post(&cancel_url)).await;
-
-    // Resume background media if Dicty paused it
-    crate::media::resume_media_if_needed().await;
-
-    // Hide overlay
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.hide();
-    }
 
     println!("\n[*] [DICTATION TRIGGER] >>> RECORDING CANCELLED <<<");
     let _ = app.emit(
@@ -980,84 +1191,19 @@ pub fn setup_global_shortcuts(app: &AppHandle) -> Result<(), Box<dyn std::error:
         });
     }
 
-    // 2. Global hotkeys for Record Toggle (Start / Stop)
-    let record_shortcuts = ["ctrl+space", "f8", "ctrl+shift+space", "alt+shift+space"];
-    for s in &record_shortcuts {
-        if let Ok(shortcut) = s.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
-            let app_handle = app.clone();
-            let name = s.to_string();
-            match app
-                .global_shortcut()
-                .on_shortcut(shortcut, move |_app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        println!("[*] Global shortcut triggered (Record): '{}'", name);
-                        let h = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            toggle_recording_flow(&h).await;
-                        });
-                    }
-                }) {
-                Ok(_) => println!("[+] Successfully registered record shortcut: {}", s),
-                Err(e) => eprintln!("[-] Record shortcut '{}' error: {:?}", s, e),
-            }
-        }
-    }
-
-    // 3. Global hotkeys for Pause Toggle (Pause / Resume)
-    let pause_shortcuts = [
-        "alt+p",
-        "ctrl+shift+p",
-        "f7",
-        "ctrl+alt+p",
-        "pause",
-        "shift+f7",
-        "ctrl+f7",
-    ];
-    for s in &pause_shortcuts {
-        if let Ok(shortcut) = s.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
-            let app_handle = app.clone();
-            let name = s.to_string();
-            match app
-                .global_shortcut()
-                .on_shortcut(shortcut, move |_app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        println!("[*] Global shortcut triggered (Pause): '{}'", name);
-                        let h = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            toggle_pause_flow(&h).await;
-                        });
-                    }
-                }) {
-                Ok(_) => println!("[+] Successfully registered pause shortcut: {}", s),
-                Err(e) => eprintln!("[-] Pause shortcut '{}' error: {:?}", s, e),
-            }
-        }
-    }
-
-    // 4. Global hotkeys for Mode Switch (Cycle active profile)
-    let mode_shortcuts = ["alt+shift+m", "ctrl+shift+m", "ctrl+alt+m"];
-    for s in &mode_shortcuts {
-        if let Ok(shortcut) = s.parse::<Shortcut>() {
-            let _ = app.global_shortcut().unregister(shortcut);
-            let app_handle = app.clone();
-            let name = s.to_string();
-            match app
-                .global_shortcut()
-                .on_shortcut(shortcut, move |_app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        println!("[*] Global shortcut triggered (Switch Mode): '{}'", name);
-                        let h = app_handle.clone();
-                        tauri::async_runtime::spawn(async move {
-                            trigger_mode_switch_shortcut(&h).await;
-                        });
-                    }
-                }) {
-                Ok(_) => println!("[+] Successfully registered mode switch shortcut: {}", s),
-                Err(e) => eprintln!("[-] Mode switch shortcut '{}' error: {:?}", s, e),
-            }
-        }
+    // 2. Default hotkeys until the webview sends the ones the user configured.
+    // Only configured keys are ever registered: a global hotkey is taken away from
+    // every other app on the PC.
+    let failures = apply_shortcuts(
+        app,
+        ShortcutKeys {
+            toggle: DEFAULT_TOGGLE_KEY.to_string(),
+            pause: DEFAULT_PAUSE_KEY.to_string(),
+            mode: DEFAULT_MODE_KEY.to_string(),
+        },
+    );
+    for failure in failures {
+        eprintln!("[-] Default shortcut '{}' error: {}", failure.shortcut, failure.reason);
     }
 
     Ok(())
@@ -1134,6 +1280,17 @@ pub fn sync_profiles(profiles: Vec<ProfileSyncItem>) -> Result<(), String> {
         set_profile_tags_internal(p.id.clone(), p.tags.clone());
     }
     let mut guard = REGISTERED_PROFILES.lock().unwrap();
+    // The active mode is kept by position, so follow it when the list changes.
+    let index = CURRENT_PROFILE_INDEX.load(Ordering::SeqCst);
+    let active_id = match *guard {
+        Some(ref list) => list.get(index).map(|p| p.id.clone()),
+        None => PROFILES.get(index).map(|p| p.0.to_string()),
+    };
+    let new_index = profiles
+        .iter()
+        .position(|p| Some(&p.id) == active_id.as_ref())
+        .unwrap_or(0);
+    CURRENT_PROFILE_INDEX.store(new_index, Ordering::SeqCst);
     *guard = Some(profiles);
     Ok(())
 }
@@ -1445,10 +1602,149 @@ static REQUIRE_DOUBLE_TAP_TOGGLE: AtomicBool = AtomicBool::new(false);
 static REQUIRE_DOUBLE_TAP_PAUSE: AtomicBool = AtomicBool::new(false);
 static REQUIRE_DOUBLE_TAP_MODE: AtomicBool = AtomicBool::new(false);
 
+const DEFAULT_TOGGLE_KEY: &str = "ctrl+space";
+const DEFAULT_PAUSE_KEY: &str = "ctrl+shift+p";
+const DEFAULT_MODE_KEY: &str = "alt+shift+m";
+
+/// How close together two presses have to be to count as a double tap
+const DOUBLE_TAP_MS: u64 = 450;
+
 static REGISTERED_CUSTOM_SHORTCUTS: std::sync::Mutex<Vec<Shortcut>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Tauri command to dynamically register custom user-configured hotkeys
+/// The configured pause key. It is only registered while Dicty records, so the
+/// combination keeps working in other apps the rest of the time.
+static PAUSE_KEY: Mutex<String> = Mutex::new(String::new());
+static ACTIVE_PAUSE_SHORTCUT: Mutex<Option<Shortcut>> = Mutex::new(None);
+
+struct ShortcutKeys {
+    toggle: String,
+    pause: String,
+    mode: String,
+}
+
+/// A configured hotkey that Windows refused, usually because another app has it
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ShortcutFailure {
+    pub action: String,
+    pub shortcut: String,
+    pub reason: String,
+}
+
+/// False for the first of two presses when the user asked for a double tap
+fn passes_double_tap(required: &AtomicBool, last_press_ms: &AtomicU64) -> bool {
+    if !required.load(Ordering::SeqCst) {
+        return true;
+    }
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let prev_ms = last_press_ms.swap(now_ms, Ordering::SeqCst);
+    now_ms.saturating_sub(prev_ms) <= DOUBLE_TAP_MS
+}
+
+/// Replaces every registered hotkey with the given ones
+fn apply_shortcuts(app: &AppHandle, keys: ShortcutKeys) -> Vec<ShortcutFailure> {
+    let gs = app.global_shortcut();
+    if let Ok(mut old_list) = REGISTERED_CUSTOM_SHORTCUTS.lock() {
+        for s in old_list.drain(..) {
+            let _ = gs.unregister(s);
+        }
+    }
+    let _ = set_pause_shortcut_active(app, false);
+
+    let mut failures = Vec::new();
+    let mut note = |action: &str, shortcut: &str, result: Result<(), String>| {
+        if let Err(reason) = result {
+            failures.push(ShortcutFailure {
+                action: action.to_string(),
+                shortcut: shortcut.to_string(),
+                reason,
+            });
+        }
+    };
+
+    if !keys.toggle.trim().is_empty() {
+        let app_h = app.clone();
+        let result = register_single_shortcut(app, &keys.toggle, move |state| {
+            let h = app_h.clone();
+            if state == ShortcutState::Released {
+                tauri::async_runtime::spawn(async move { hold_released(&h).await });
+                return;
+            }
+            if !passes_double_tap(&REQUIRE_DOUBLE_TAP_TOGGLE, &LAST_CUSTOM_TOGGLE_PRESS_MS) {
+                return;
+            }
+            let is_hold = dictation_settings::current().is_hold();
+            if is_hold && !IS_RECORDING_LOCAL.load(Ordering::SeqCst) {
+                // Set here, not in the task: the release can be handled first.
+                STOP_AFTER_START.store(false, Ordering::SeqCst);
+                HOLD_ACTIVE.store(true, Ordering::SeqCst);
+            }
+            tauri::async_runtime::spawn(async move {
+                if is_hold {
+                    hold_pressed(&h).await;
+                } else {
+                    toggle_recording_flow(&h).await;
+                }
+            });
+        });
+        note("toggle", &keys.toggle, result);
+    }
+
+    if !keys.mode.trim().is_empty() {
+        let app_h = app.clone();
+        let result = register_single_shortcut(app, &keys.mode, move |state| {
+            if state != ShortcutState::Pressed
+                || !passes_double_tap(&REQUIRE_DOUBLE_TAP_MODE, &LAST_CUSTOM_MODE_PRESS_MS)
+            {
+                return;
+            }
+            let h = app_h.clone();
+            tauri::async_runtime::spawn(async move { trigger_mode_switch_shortcut(&h).await });
+        });
+        note("mode", &keys.mode, result);
+    }
+
+    // Registering it once tells us right away if another app already has the key.
+    *PAUSE_KEY.lock().unwrap() = keys.pause.clone();
+    note("pause", &keys.pause, set_pause_shortcut_active(app, true));
+    if !IS_RECORDING_LOCAL.load(Ordering::SeqCst) {
+        let _ = set_pause_shortcut_active(app, false);
+    }
+
+    failures
+}
+
+fn set_pause_shortcut_active(app: &AppHandle, active: bool) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let mut current = ACTIVE_PAUSE_SHORTCUT.lock().unwrap();
+    if let Some(shortcut) = current.take() {
+        let _ = gs.unregister(shortcut);
+    }
+    let key = PAUSE_KEY.lock().unwrap().clone();
+    if !active || key.trim().is_empty() {
+        return Ok(());
+    }
+    let shortcut = parse_shortcut(&key)?;
+    let app_h = app.clone();
+    gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+        if event.state() != ShortcutState::Pressed
+            || !passes_double_tap(&REQUIRE_DOUBLE_TAP_PAUSE, &LAST_CUSTOM_PAUSE_PRESS_MS)
+        {
+            return;
+        }
+        let h = app_h.clone();
+        tauri::async_runtime::spawn(async move { toggle_pause_flow(&h).await });
+    })
+    .map_err(|e| format!("Failed to register '{}': {:?}", key, e))?;
+    *current = Some(shortcut);
+    Ok(())
+}
+
+/// Tauri command to dynamically register custom user-configured hotkeys.
+/// Returns the ones that could not be registered.
 #[tauri::command]
 pub async fn register_custom_hotkeys(
     app: AppHandle,
@@ -1458,14 +1754,7 @@ pub async fn register_custom_hotkeys(
     double_tap_toggle: Option<bool>,
     double_tap_pause: Option<bool>,
     double_tap_mode: Option<bool>,
-) -> Result<(), String> {
-    // Unregister any previously registered custom shortcuts first
-    let gs = app.global_shortcut();
-    if let Ok(mut old_list) = REGISTERED_CUSTOM_SHORTCUTS.lock() {
-        for s in old_list.drain(..) {
-            let _ = gs.unregister(s);
-        }
-    }
+) -> Result<Vec<ShortcutFailure>, String> {
     if let Some(dt) = double_tap_toggle {
         REQUIRE_DOUBLE_TAP_TOGGLE.store(dt, Ordering::SeqCst);
     }
@@ -1476,75 +1765,14 @@ pub async fn register_custom_hotkeys(
         REQUIRE_DOUBLE_TAP_MODE.store(dt, Ordering::SeqCst);
     }
 
-    if let Some(ref key) = toggle_key {
-        if !key.trim().is_empty() {
-            let app_h = app.clone();
-            let key_str = key.clone();
-            let _ = register_single_shortcut(&app, &key_str, move || {
-                if REQUIRE_DOUBLE_TAP_TOGGLE.load(Ordering::SeqCst) {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let prev_ms = LAST_CUSTOM_TOGGLE_PRESS_MS.swap(now_ms, Ordering::SeqCst);
-                    if now_ms.saturating_sub(prev_ms) > 450 {
-                        println!("[*] [HOTKEY] Single tap detected for Toggle Recording (waiting for double tap <= 450ms)");
-                        return;
-                    }
-                }
-                let h = app_h.clone();
-                tauri::async_runtime::spawn(async move {
-                    toggle_recording_flow(&h).await;
-                });
-            });
-        }
-    }
-    if let Some(ref key) = pause_key {
-        if !key.trim().is_empty() {
-            let app_h = app.clone();
-            let key_str = key.clone();
-            let _ = register_single_shortcut(&app, &key_str, move || {
-                if REQUIRE_DOUBLE_TAP_PAUSE.load(Ordering::SeqCst) {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let prev_ms = LAST_CUSTOM_PAUSE_PRESS_MS.swap(now_ms, Ordering::SeqCst);
-                    if now_ms.saturating_sub(prev_ms) > 450 {
-                        println!("[*] [HOTKEY] Single tap detected for Pause Recording (waiting for double tap <= 450ms)");
-                        return;
-                    }
-                }
-                let h = app_h.clone();
-                tauri::async_runtime::spawn(async move {
-                    toggle_pause_flow(&h).await;
-                });
-            });
-        }
-    }
-    if let Some(ref key) = mode_key {
-        if !key.trim().is_empty() {
-            let app_h = app.clone();
-            let key_str = key.clone();
-            let _ = register_single_shortcut(&app, &key_str, move || {
-                if REQUIRE_DOUBLE_TAP_MODE.load(Ordering::SeqCst) {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    let prev_ms = LAST_CUSTOM_MODE_PRESS_MS.swap(now_ms, Ordering::SeqCst);
-                    if now_ms.saturating_sub(prev_ms) > 450 {
-                        println!("[*] [HOTKEY] Single tap detected for Switch Mode (waiting for double tap <= 450ms)");
-                        return;
-                    }
-                }
-                let h = app_h.clone();
-                tauri::async_runtime::spawn(async move {
-                    trigger_mode_switch_shortcut(&h).await;
-                });
-            });
-        }
-    }
+    let failures = apply_shortcuts(
+        &app,
+        ShortcutKeys {
+            toggle: toggle_key.clone().unwrap_or_default(),
+            pause: pause_key.clone().unwrap_or_default(),
+            mode: mode_key.clone().unwrap_or_default(),
+        },
+    );
 
     let payload = serde_json::json!({
         "toggle_key": toggle_key,
@@ -1556,7 +1784,7 @@ pub async fn register_custom_hotkeys(
     });
     let _ = app.emit("dicty:shortcuts-changed", payload);
 
-    Ok(())
+    Ok(failures)
 }
 
 /// Temporarily unregisters all global shortcuts while recording in settings
@@ -1577,8 +1805,8 @@ pub async fn resume_global_shortcuts(
     double_tap_toggle: Option<bool>,
     double_tap_pause: Option<bool>,
     double_tap_mode: Option<bool>,
-) -> Result<(), String> {
-    let _ = register_custom_hotkeys(
+) -> Result<Vec<ShortcutFailure>, String> {
+    let failures = register_custom_hotkeys(
         app.clone(),
         toggle_key,
         pause_key,
@@ -1587,19 +1815,12 @@ pub async fn resume_global_shortcuts(
         double_tap_pause,
         double_tap_mode,
     )
-    .await;
+    .await?;
     println!("[*] [HOTKEY] Global shortcuts resumed");
-    Ok(())
+    Ok(failures)
 }
 
-pub fn register_single_shortcut<F>(
-    app: &AppHandle,
-    shortcut_str: &str,
-    handler: F,
-) -> Result<(), String>
-where
-    F: Fn() + Send + Sync + 'static,
-{
+fn parse_shortcut(shortcut_str: &str) -> Result<Shortcut, String> {
     let norm = shortcut_str
         .to_lowercase()
         .replace(' ', "")
@@ -1607,36 +1828,41 @@ where
         .replace("meta+", "super+")
         .replace("cmd+", "super+")
         .replace("command+", "super+");
-    let shortcut = norm.parse::<Shortcut>().map_err(|e| {
+    norm.parse::<Shortcut>().map_err(|e| {
         eprintln!(
             "[-] [HOTKEY] Failed to parse shortcut '{}' (raw: '{}'): {:?}",
             norm, shortcut_str, e
         );
         format!("Failed to parse '{}': {:?}", norm, e)
-    })?;
+    })
+}
+
+fn register_single_shortcut<F>(
+    app: &AppHandle,
+    shortcut_str: &str,
+    handler: F,
+) -> Result<(), String>
+where
+    F: Fn(ShortcutState) + Send + Sync + 'static,
+{
+    let shortcut = parse_shortcut(shortcut_str)?;
 
     let gs = app.global_shortcut();
     let _ = gs.unregister(shortcut);
-    let norm_log = norm.clone();
-    gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            println!("[*] [HOTKEY] Custom shortcut triggered: '{}'", norm_log);
-            handler();
-        }
-    })
-    .map_err(|e| {
-        eprintln!(
-            "[-] [HOTKEY] Failed to register shortcut '{}': {:?}",
-            norm, e
-        );
-        format!("Failed to register '{}': {:?}", norm, e)
-    })?;
+    gs.on_shortcut(shortcut, move |_app, _shortcut, event| handler(event.state()))
+        .map_err(|e| {
+            eprintln!(
+                "[-] [HOTKEY] Failed to register shortcut '{}': {:?}",
+                shortcut_str, e
+            );
+            format!("Failed to register '{}': {:?}", shortcut_str, e)
+        })?;
     if let Ok(mut list) = REGISTERED_CUSTOM_SHORTCUTS.lock() {
         list.push(shortcut);
     }
     println!(
         "[+] [HOTKEY] Successfully registered custom shortcut: '{}'",
-        norm
+        shortcut_str
     );
     Ok(())
 }
@@ -1644,6 +1870,35 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_tap_needs_two_quick_presses() {
+        let required = AtomicBool::new(true);
+        let last_press = AtomicU64::new(0);
+        assert!(!passes_double_tap(&required, &last_press));
+        assert!(passes_double_tap(&required, &last_press));
+
+        let not_required = AtomicBool::new(false);
+        assert!(passes_double_tap(&not_required, &AtomicU64::new(0)));
+    }
+
+    #[test]
+    fn keys_shown_in_settings_can_be_registered() {
+        for key in ["Ctrl + Space", "Ctrl + Shift + P", "Alt + Shift + M", "Win + Shift + M", "F8"] {
+            assert!(parse_shortcut(key).is_ok(), "{key}");
+        }
+    }
+
+    #[test]
+    fn cancelling_ends_the_session() {
+        IS_RECORDING_LOCAL.store(true, Ordering::SeqCst);
+        let session = SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(is_session_recording(session));
+        SESSION_ID.fetch_add(1, Ordering::SeqCst);
+        assert!(!is_session_recording(session));
+        assert!(!is_session_active(session));
+        IS_RECORDING_LOCAL.store(false, Ordering::SeqCst);
+    }
 
     #[test]
     fn test_shortcuts_parsing() {

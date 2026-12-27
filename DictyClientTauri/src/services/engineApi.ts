@@ -57,6 +57,17 @@ export const engineApi = {
     return data;
   },
 
+  /// Keep the speech model in memory between dictations, or load it each time.
+  async setKeepModelLoaded(keepLoaded: boolean) {
+    const res = await engineFetch(`/settings/keep_model_loaded`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keep_loaded: keepLoaded }),
+    });
+    if (!res.ok) throw new Error(`Could not change the memory setting (HTTP ${res.status})`);
+    return res.json();
+  },
+
   // --- Audio Devices ---
   async getDevices() {
     const res = await engineFetch(`/devices`);

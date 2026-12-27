@@ -30,6 +30,23 @@ export const DEFAULT_WINDOWS_SOUNDS: SystemSoundEntry[] = [
   { id: "Windows Balloon", name: "Windows Balloon", path: "C:\\Windows\\Media\\Windows Balloon.wav" },
 ];
 
+/// Sends the stored sound choices to the native layer, which plays the cues.
+export function syncStoredSoundConfig(): void {
+  const get = (key: string, fallback: string) => localStorage.getItem(key) || fallback;
+  invoke("save_sound_config", {
+    config: {
+      sound_feedback: localStorage.getItem("dicty_sound_feedback") !== "false",
+      sound_volume: getStoredVolume(),
+      start_sound_type: get("dicty_start_sound_type", "Built-in"),
+      start_sound_name: get("dicty_start_sound_name", "Speech On"),
+      start_sound_path: get("dicty_start_sound_path", "C:\\Windows\\Media\\Speech On.wav"),
+      stop_sound_type: get("dicty_stop_sound_type", "Built-in"),
+      stop_sound_name: get("dicty_stop_sound_name", "Speech Off"),
+      stop_sound_path: get("dicty_stop_sound_path", "C:\\Windows\\Media\\Speech Off.wav"),
+    },
+  }).catch(() => {});
+}
+
 let audioCtx: AudioContext | null = null;
 let lastStartSoundTime = 0;
 let lastStopSoundTime = 0;
