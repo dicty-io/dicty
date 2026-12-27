@@ -19,6 +19,7 @@ import { TextToVoiceView } from "./views/TextToVoiceView";
 import { RecordingOverlayHUD } from "./views/RecordingOverlayHUD";
 import { ModeSwitcherHUDView } from "./views/ModeSwitcherHUDView";
 import { NoticeView } from "./views/NoticeView";
+import { ReadAloudPlayer } from "./views/ReadAloudPlayer";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { engineApi } from "./services/engineApi";
 import { engineFetch } from "./services/engineClient";
@@ -26,6 +27,7 @@ import { startDictationSettingsSync } from "./services/dictationSettings";
 import { startDesktopSettingsSync } from "./services/desktopSettings";
 import { startTrayMenuSync } from "./services/trayMenu";
 import { startAppThemeSync } from "./services/themeService";
+import { getStoredShortcuts, registerShortcuts } from "./services/shortcuts";
 import { syncStoredSoundConfig } from "./services/soundEffects";
 import { useArchitectureTask } from "./services/architectureTaskService";
 
@@ -163,21 +165,7 @@ export default function App() {
       syncStoredSoundConfig();
 
       // Synchronize stored hotkeys and double-tap preferences to Tauri on startup
-      const toggleKey = localStorage.getItem("dicty_shortcut_toggle") || "Ctrl + Space";
-      const pauseKey = localStorage.getItem("dicty_shortcut_pause") || "Ctrl + Shift + P";
-      const modeKey = localStorage.getItem("dicty_shortcut_mode") || "Alt + Shift + M";
-      const doubleTapToggle = localStorage.getItem("dicty_double_tap_toggle") === "true";
-      const doubleTapPause = localStorage.getItem("dicty_double_tap_pause") === "true";
-      const doubleTapMode = localStorage.getItem("dicty_double_tap_mode") === "true";
-
-      invoke("register_custom_hotkeys", {
-        toggleKey,
-        pauseKey,
-        modeKey,
-        doubleTapToggle,
-        doubleTapPause,
-        doubleTapMode,
-      }).catch((err) => {
+      registerShortcuts(getStoredShortcuts()).catch((err) => {
         console.warn("Failed to register custom hotkeys on startup:", err);
       });
 
@@ -405,6 +393,10 @@ export default function App() {
 
   if (currentWindowLabel === "notice" || window.location.search.includes("window=notice")) {
     return <NoticeView />;
+  }
+
+  if (currentWindowLabel === "player" || window.location.search.includes("window=player")) {
+    return <ReadAloudPlayer />;
   }
 
   // Check if this window is running as a dedicated standalone history window

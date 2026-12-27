@@ -156,10 +156,10 @@ export function isLightTheme(): boolean {
   return document.documentElement.classList.contains(LIGHT_CLASS);
 }
 
-/// The recording overlay, the mode switcher and notices float over other apps and are
+/// The recording overlay, the mode switcher, notices and the player float over other apps and are
 /// always dark, like on macOS.
 function isFloatingWindow(): boolean {
-  return /overlay|mode_switcher|notice/.test(window.location.search);
+  return /overlay|mode_switcher|notice|window=player/.test(window.location.search);
 }
 
 export function getAppTheme(): AppTheme {

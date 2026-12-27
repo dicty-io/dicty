@@ -114,6 +114,37 @@ input[type="range"].accent-\[\#87b996\],
   margin: 0 !important;
 }
 
+/* Position bar of the read-aloud player */
+.player-timeline {
+  appearance: none;
+  height: 14px;
+  background: transparent;
+  cursor: pointer;
+}
+.player-timeline:disabled {
+  cursor: default;
+}
+.player-timeline::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 3px;
+  background: linear-gradient(
+    to right,
+    #87b996 var(--progress, 0%),
+    rgba(255, 255, 255, 0.22) var(--progress, 0%)
+  );
+}
+.player-timeline::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -2.5px;
+  border-radius: 50%;
+  background: #fff;
+}
+.player-timeline:disabled::-webkit-slider-thumb {
+  visibility: hidden;
+}
+
 /* Custom Scrollbars to match macOS/Dicty aesthetic */
 ::-webkit-scrollbar {
   width: 6px;

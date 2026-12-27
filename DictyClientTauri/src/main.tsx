@@ -6,7 +6,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 try {
   const win = getCurrentWebviewWindow();
-  if (win && ["overlay", "mode_switcher", "notice"].includes(win.label)) {
+  if (win && ["overlay", "mode_switcher", "notice", "player"].includes(win.label)) {
     document.documentElement.classList.add("is-overlay");
     document.documentElement.style.background = "transparent";
     if (document.body) {
