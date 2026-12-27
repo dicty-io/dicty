@@ -199,6 +199,15 @@ impl Area {
     }
 }
 
+/// The nearest place where the whole overlay is on the screen.
+fn keep_inside(area: Area, origin: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let fit = |start: i32, length: i32, at: i32, size: i32| at.min(start + length - size).max(start);
+    (
+        fit(area.x, area.width, origin.0, size.0),
+        fit(area.y, area.height, origin.1, size.1),
+    )
+}
+
 fn docked_origin(dock: Dock, area: Area, size: (i32, i32), margin: i32) -> (i32, i32) {
     let x = area.x + (area.width - size.0) / 2;
     let y = match dock {
@@ -217,6 +226,8 @@ pub fn set_overlay_placement(dock: String, x: Option<i32>, y: Option<i32>) {
         _ => Dock::Bottom,
     };
     placement.freeform = x.zip(y);
+    // The overlay moves when it is placed next. Until then its old place is not a drag.
+    placement.placed = None;
 }
 
 /// Puts the overlay where the user wants it, on the screen with the mouse.
@@ -227,7 +238,8 @@ pub fn place_overlay(app: &AppHandle) {
     let Ok(monitors) = overlay.available_monitors() else {
         return;
     };
-    let areas: Vec<(Area, f64)> = monitors
+    // The usable part of each screen, its scale, and the whole screen with the taskbar.
+    let areas: Vec<(Area, f64, Area)> = monitors
         .iter()
         .map(|monitor| {
             let area = monitor.work_area();
@@ -239,6 +251,12 @@ pub fn place_overlay(app: &AppHandle) {
                     height: area.size.height as i32,
                 },
                 monitor.scale_factor(),
+                Area {
+                    x: monitor.position().x,
+                    y: monitor.position().y,
+                    width: monitor.size().width as i32,
+                    height: monitor.size().height as i32,
+                },
             )
         })
         .collect();
@@ -257,15 +275,15 @@ pub fn place_overlay(app: &AppHandle) {
         .and_then(|(x, y)| {
             areas
                 .iter()
-                .find(|(area, _)| area.contains(x + DRAG_THRESHOLD, y + DRAG_THRESHOLD))
-                .map(|(area, scale)| (*area, *scale, (x, y)))
+                .find(|(area, ..)| area.contains(x + DRAG_THRESHOLD, y + DRAG_THRESHOLD))
+                .map(|(area, scale, _)| (*area, *scale, (x, y)))
         });
     let (area, scale) = match freeform {
         Some((area, scale, _)) => (area, scale),
         None => {
-            let under_mouse = areas.iter().find(|(area, _)| area.contains(cursor.0, cursor.1));
+            let under_mouse = areas.iter().find(|(.., screen)| screen.contains(cursor.0, cursor.1));
             match under_mouse.or(areas.first()) {
-                Some(found) => *found,
+                Some((area, scale, _)) => (*area, *scale),
                 None => return,
             }
         }
@@ -278,7 +296,7 @@ pub fn place_overlay(app: &AppHandle) {
     );
     let margin = (EDGE_MARGIN * scale).round() as i32;
     let origin = match freeform {
-        Some((_, _, origin)) => origin,
+        Some((_, _, origin)) => keep_inside(area, origin, size),
         None => docked_origin(placement.dock, area, size, margin),
     };
 
@@ -327,7 +345,7 @@ pub async fn set_overlay_mode(app: AppHandle, mini: bool) -> Result<(), String> 
 }
 
 /// The engine sends the microphone level here as text, 20 times a second.
-const VOLUME_ADDRESS: &str = "127.0.0.1:55555";
+const VOLUME_ADDRESS: (std::net::Ipv4Addr, u16) = (std::net::Ipv4Addr::LOCALHOST, 55555);
 
 /// Passes the voice level on to the overlay while Dicty records.
 pub fn start_volume_listener(app: AppHandle) {
@@ -382,6 +400,14 @@ mod tests {
         let size = (430, 136);
         assert_eq!(docked_origin(Dock::Bottom, SCREEN, size, 16), (-1175, 888));
         assert_eq!(docked_origin(Dock::Top, SCREEN, size, 16), (-1175, 16));
+    }
+
+    #[test]
+    fn a_saved_place_is_moved_back_onto_the_screen() {
+        let size = (430, 136);
+        assert_eq!(keep_inside(SCREEN, (-1000, 500), size), (-1000, 500));
+        assert_eq!(keep_inside(SCREEN, (-100, 1000), size), (-430, 904));
+        assert_eq!(keep_inside(SCREEN, (-2000, -5), size), (-1920, 0));
     }
 
     #[test]

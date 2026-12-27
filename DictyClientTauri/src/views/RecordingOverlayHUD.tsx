@@ -227,6 +227,13 @@ export const RecordingOverlayHUD: React.FC = () => {
     };
   }, []);
 
+  // Preferences are changed in the main window, which announces it here.
+  useEffect(() => {
+    const sync = () => setShowModeIndicator(getShowModeIndicator());
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
   // 3. Listen for native recording and pause state changes from Tauri backend
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -470,6 +477,8 @@ export const RecordingOverlayHUD: React.FC = () => {
       await invoke("set_recording_mode_override", { modeId: modeId });
       setActiveProfileId(modeId);
       setActiveProfileName(modeName);
+      const picked = profiles.find((profile) => profile.id === modeId);
+      if (picked) setActiveMode(picked.modeType as DictyMode);
       setResolvedMode(modeId);
       setIsManualOverrideActive(true);
       setIsChipMenuOpen(false);
