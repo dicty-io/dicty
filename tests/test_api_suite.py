@@ -806,6 +806,45 @@ class TestUpdateAndApiSuite(unittest.TestCase):
             res = self.client.post("/models/active/non_existent_model_xyz")
             self.assertEqual(res.status_code, 404)
 
+    def test_pipeline_reports_a_failed_speech_engine(self):
+        """The error reaches the client without a text to paste, and the recording is kept."""
+        import asyncio
+        import tempfile
+        import wave
+        from unittest.mock import AsyncMock
+        from services import pipeline
+
+        with tempfile.TemporaryDirectory() as folder:
+            wav = os.path.join(folder, "a.wav")
+            with wave.open(wav, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00" * 32000)
+
+            def run(existing_record_id=None):
+                with patch("services.pipeline.TranscribeService") as service, \
+                     patch("services.pipeline.history_manager") as history, \
+                     patch("services.pipeline.HISTORY_DIR", folder):
+                    service.last_error = "The speech engine failed: no model"
+                    service.last_provider = service.last_model_id = service.last_model_name = ""
+                    service.last_whisper_ms = 0.0
+                    service.return_value.transcribe = AsyncMock(return_value="")
+                    history.get_avg_wpm.return_value = (0, 0)
+                    history.get_retention_settings.return_value = {}
+                    res = asyncio.run(pipeline.process_transcription(
+                        audio_path=wav, language="en", mode="dictation",
+                        dictation_format_style="formal", existing_record_id=existing_record_id))
+                self.assertEqual(res["status"], "error")
+                self.assertIn("no model", res["message"])
+                self.assertEqual(res["text"], "")
+                return history
+
+            history = run()
+            self.assertEqual(history.add_record.call_args.args[0]["raw_text"], "[No speech recognized]")
+            history = run(existing_record_id="old")
+            history.update_record.assert_not_called()
+
     def test_pipeline_hallucination_with_audio_preservation(self):
         """Ensure audio duration >= 0.8s is preserved even when transcript is empty/hallucinated."""
         import asyncio

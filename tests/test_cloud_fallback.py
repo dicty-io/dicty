@@ -113,6 +113,46 @@ class TestTranscribeReportsFallback(unittest.TestCase):
         self.assertIsNone(ts.TranscribeService.last_cloud_fallback)
 
 
+class TestSelectedModelInFasterWhisperFormat(unittest.TestCase):
+    """The selected model has no whisper.cpp file, but another model has one."""
+
+    def _model_used(self, platform, cached):
+        svc = ts.TranscribeService()
+        svc.whisper_cpp_path = __file__
+        svc.whisper_model_path = None
+        with tempfile.NamedTemporaryFile(suffix=".bin") as fake_model, \
+             tempfile.NamedTemporaryFile(suffix=".wav") as fake_wav, \
+             patch.object(ts.sys, "platform", platform), \
+             patch("model_manager.ModelManager._is_hf_cached", return_value=cached), \
+             patch("model_manager.ModelManager.get_model_file_path",
+                   side_effect=lambda mid: fake_model.name if mid == "small" else None), \
+             patch.object(svc, "transcribe_whisper_cpp", return_value="hello world"), \
+             patch.object(svc, "transcribe_faster_whisper", return_value="hello world") as faster:
+            asyncio.run(svc.transcribe(fake_wav.name, model_name="large-v3-turbo"))
+        return (faster.call_args.kwargs["model_name"] or "large-v3-turbo") if faster.called else "small"
+
+    def test_windows_uses_the_selected_model(self):
+        self.assertEqual(self._model_used("win32", cached=True), "large-v3-turbo")
+
+    def test_windows_falls_back_when_the_selected_model_is_missing(self):
+        self.assertEqual(self._model_used("win32", cached=False), "small")
+
+    def test_english_uses_an_installed_model(self):
+        for installed, selected, language, expected in (
+            ({"small"}, "small", "en", "small"),
+            ({"small", "small.en"}, "small", "en", "small.en"),
+            (set(), "small", "en", "small.en"),
+            ({"base"}, "base", "en", "base"),
+            ({"base.en"}, "base.en", "auto", "base.en"),
+            ({"base", "base.en"}, "base.en", "auto", "base"),
+        ):
+            with patch("model_manager.ModelManager._is_hf_cached", side_effect=lambda mid: mid in installed):
+                self.assertEqual(ts.resolve_faster_whisper_model_name(selected, language), expected)
+
+    def test_other_systems_are_unchanged(self):
+        self.assertEqual(self._model_used("darwin", cached=True), "small")
+
+
 class TestWhisperServerUsesFallbackModel(unittest.TestCase):
     def test_server_loads_fallback_model_when_cloud_cannot_run(self):
         from services import whisper_server

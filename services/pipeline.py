@@ -352,6 +352,7 @@ async def process_transcription(
     full_note = None
     warnings = []
     used_pre_transcribed = False
+    speech_error = ""
 
     if is_separated_meeting:
         set_status("Transcribing meeting audio tracks...")
@@ -478,9 +479,21 @@ async def process_transcription(
             )
             if not raw_text or raw_text.strip() == "":
                 raw_text = "[No speech recognized]"
+                speech_error = TranscribeService.last_error
         except Exception as e:
             print(f"[-] Transcription aborted: {e}")
             raw_text = "[Transcription error]"
+            speech_error = f"Transcription failed: {e}"
+        if speech_error:
+            if existing_record_id:
+                # The recording keeps the text it already has.
+                return {"status": "error", "message": speech_error, "text": ""}
+            # The recording is still saved to History below, but there is no text to work on.
+            dictation_format_style = "raw"
+            mode_style = ""
+            target_language = "none"
+            enable_self_correction = False
+            should_diarize = False
             
     t_post_0 = time.perf_counter()
     # If not diarization mode with timestamps, normalize single-line flow without
@@ -662,7 +675,7 @@ async def process_transcription(
     
     # Process commands if in librarian or code/architecture mode
     reconcile_data = None
-    if mode in ["librarian", "code", "architecture"]:
+    if not speech_error and mode in ["librarian", "code", "architecture"]:
         print(f"[*] Staging voice thought into Architecture Queue (mode: '{mode}', style: '{dictation_format_style}')...")
         branch_name = ""
         commit_sha = ""
@@ -1378,6 +1391,9 @@ async def process_transcription(
     except Exception as m_err:
         print(f"[!] Metrics record skipped: {m_err}")
     
+    if speech_error:
+        # Without "text", so that the placeholder isn't pasted.
+        return {"status": "error", "message": speech_error, "text": "", "mode": mode, "metrics_id": metrics_id}
     return {
         "status": "success", 
         "metrics_id": metrics_id,
