@@ -25,7 +25,7 @@ conflict with default setup and fail to upload SARIF.
 | `python-tests` | `macos-15` | every PR and push | `check_engine_endpoint.sh` guard, backend unit tests with a 50% coverage floor, Codecov upload |
 | `swift-build` | `macos-15` | every PR and push | `swift build -c release` with a cached `.build`, then `validate_app_bundle.sh` |
 | `lint` | `macos-15` | every PR and push | Ruff (`E9,F63,F7,F82`) and actionlint over `.github/workflows` |
-| `tauri-checks` | `windows-latest` | PRs touching Tauri/Windows files, plus push/nightly | `npm ci`, `npm run build` (tsc + vite), `cargo check --all-targets` |
+| `tauri-checks` | `windows-latest` | PRs touching Tauri/Windows files, plus push/nightly | `npm ci`, `npm run build` (tsc + vite), `cargo check --all-targets`, `cargo test` |
 | `dependency-review` | `ubuntu-latest` | PRs | Fails a PR that introduces a high-severity vulnerable dependency |
 | `swift-tests` | `macos-15` | nightly cron and manual dispatch | `make test-swift` |
 | `packaging-smoke` | `macos-15` | nightly cron and manual dispatch | Compiles whisper.cpp and builds `dicty_engine.spec` with PyInstaller, asserts the bundle contents |
