@@ -33,6 +33,18 @@ def free_port(port=8075):
     except Exception as e:
         print(f"[-] Could not free port {port}: {e}")
 
+def silence_error_boxes():
+    """Makes a program that cannot start report an error code instead of a Windows error box.
+
+    The programs that the engine starts inherit this.
+    """
+    if platform.system() != "Windows":
+        return
+    import ctypes
+    SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX = 0x0001, 0x8000
+    kernel32 = ctypes.windll.kernel32
+    kernel32.SetErrorMode(kernel32.GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
+
 def _install_process_lifecycle_guards():
     """Makes sure the whisper-server (~300 MB RAM) never outlives this engine.
 

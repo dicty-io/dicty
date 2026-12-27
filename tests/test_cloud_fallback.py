@@ -7,6 +7,7 @@ model is kept loaded so the fallback is not a cold start on every dictation.
 """
 import _bootstrap  # noqa: F401
 import asyncio
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -173,6 +174,29 @@ class TestWhisperServerUsesFallbackModel(unittest.TestCase):
              patch("transcribe_service.TranscribeService._ensure_whisper_cpp_binary", return_value=__file__), \
              patch.object(ts, "cloud_unavailable_reason", return_value=""):
             self.assertIsNone(whisper_server.get_whisper_server_cmd())
+
+    def _server_command(self, system, cached):
+        """The server command when "turbo" is selected and only "small" is there as a file."""
+        from services import whisper_server
+        with tempfile.TemporaryDirectory() as models:
+            with open(os.path.join(models, "ggml-small.bin"), "wb") as model:
+                model.truncate(2_000_000)  # smaller files count as broken
+            with patch("model_manager.MODELS_DIR", models), \
+                 patch("platform.system", return_value=system), \
+                 patch("importlib.util.find_spec", return_value=object()), \
+                 patch("model_manager.ModelManager.get_active_model", return_value="large-v3-turbo"), \
+                 patch("model_manager.ModelManager._is_hf_cached", return_value=cached), \
+                 patch("transcribe_service.TranscribeService._ensure_whisper_cpp_binary", return_value=__file__):
+                return whisper_server.get_whisper_server_cmd()
+
+    def test_windows_starts_no_server_beside_faster_whisper(self):
+        self.assertIsNone(self._server_command("Windows", cached=True))
+
+    def test_server_starts_when_faster_whisper_lacks_the_model(self):
+        self.assertIsNotNone(self._server_command("Windows", cached=False))
+
+    def test_other_systems_keep_the_server(self):
+        self.assertIsNotNone(self._server_command("Darwin", cached=True))
 
 
 class TestSelectingUnavailableCloudModel(unittest.TestCase):

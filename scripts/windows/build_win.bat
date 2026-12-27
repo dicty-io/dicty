@@ -16,6 +16,11 @@ echo [*] Installing PyInstaller in virtual environment...
 echo [*] Checking for whisper.cpp native binaries...
 if exist "%~dp0compile_whisper.bat" (
     call "%~dp0compile_whisper.bat"
+    if !ERRORLEVEL! NEQ 0 (
+        echo [-] whisper.cpp build failed!
+        popd
+        exit /b 1
+    )
 )
 
 echo [*] Cleaning previous build artifacts...

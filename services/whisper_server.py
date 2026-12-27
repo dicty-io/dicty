@@ -35,6 +35,8 @@ def get_whisper_server_cmd():
         if not whisper_model_path:
             return None
     else:
+        if platform.system() == "Windows" and _runs_with_faster_whisper(mm, active_model_id):
+            return None
         whisper_model_path = mm.get_model_file_path(active_model_id)
     if not whisper_model_path or not os.path.exists(whisper_model_path):
         whisper_model_path = os.path.abspath(os.path.join(MODELS_DIR, f"ggml-{active_model_id}.bin"))
@@ -67,6 +69,13 @@ def get_whisper_server_cmd():
         
     return cmd
 
+def _runs_with_faster_whisper(mm, model_id: str) -> bool:
+    """On Windows faster-whisper comes first, so a server would only hold memory."""
+    import importlib.util
+    from transcribe_service import resolve_faster_whisper_model_name
+    return (importlib.util.find_spec("faster_whisper") is not None
+            and mm._is_hf_cached(resolve_faster_whisper_model_name(model_id)))
+
 def _whisper_thread_count() -> int:
     """Use performance cores on Apple Silicon (whisper.cpp default is only 4)."""
     try:
@@ -91,7 +100,7 @@ def start_whisper_server():
         
     cmd = get_whisper_server_cmd()
     if not cmd:
-        print("[-] Cannot start whisper-server: paths invalid or model not downloaded yet.")
+        print("[*] No whisper-server: another engine runs the selected model, or no model file is there.")
         return
         
     print(f"[*] Starting whisper-server on port {local_whisper.PORT}...")
@@ -101,9 +110,12 @@ def start_whisper_server():
         
         # Whisper Metal backend often hallucinates dashes or punctuation on the very first 
         # inference due to uninitialized GPU KV cache. We run a silent warmup inference to eat the glitch.
-        def _warmup():
+        def _warmup(process=whisper_server_process):
             import time, requests
             for _ in range(20):
+                if process.poll() is not None:
+                    print(f"[-] whisper-server ended at once (code {process.returncode & 0xFFFFFFFF:#x}).")
+                    return
                 try:
                     if requests.get(local_whisper.HEALTH_URL, timeout=1.0).status_code == 200:
                         break

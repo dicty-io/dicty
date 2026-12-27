@@ -1,6 +1,8 @@
 @echo off
 REM scripts\windows\compile_whisper.bat
-REM Compiles whisper.cpp for Windows using CMake and MSVC with AVX2/CUDA support.
+REM Compiles whisper.cpp for Windows using CMake and MSVC. Each program is one file that
+REM needs nothing but Windows and a processor with AVX2. There is no CUDA variant: the
+REM engine runs these programs on the processor (-ng), and faster-whisper on the graphics card.
 
 setlocal
 for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
@@ -13,31 +15,19 @@ setlocal enabledelayedexpansion
 REM 1. Resolve persistent runner cache directory
 set "CACHE_DIR="
 if defined RUNNER_CACHE_DIR (
-    set "CACHE_DIR=%RUNNER_CACHE_DIR%\whisper"
+    set "CACHE_DIR=%RUNNER_CACHE_DIR%\whisper-static"
 ) else if defined RUNNER_WORKSPACE (
-    for %%I in ("%RUNNER_WORKSPACE%\..\..") do set "CACHE_DIR=%%~fI\_cache\whisper"
+    for %%I in ("%RUNNER_WORKSPACE%\..\..") do set "CACHE_DIR=%%~fI\_cache\whisper-static"
 ) else if exist "%USERPROFILE%\actions-runner" (
-    set "CACHE_DIR=%USERPROFILE%\actions-runner\_cache\whisper"
+    set "CACHE_DIR=%USERPROFILE%\actions-runner\_cache\whisper-static"
 ) else (
-    set "CACHE_DIR=%USERPROFILE%\.dicty_cache\whisper"
+    set "CACHE_DIR=%USERPROFILE%\.dicty_cache\whisper-static"
 )
 
 set "TARGET_RELEASE_DIR=bin\whisper.cpp\build\bin\Release"
 set "TARGET_BIN_DIR=bin\whisper.cpp\build\bin"
 
-REM 2. Check if pre-compiled binaries already exist in build tree
-if exist "%TARGET_RELEASE_DIR%\whisper-cli.exe" if exist "%TARGET_RELEASE_DIR%\whisper-server.exe" (
-    echo [+] Reusing existing whisper.cpp binaries in: %TARGET_RELEASE_DIR%
-    if not exist "%TARGET_BIN_DIR%" mkdir "%TARGET_BIN_DIR%"
-    copy /Y "%TARGET_RELEASE_DIR%\whisper-cli.exe" "%TARGET_BIN_DIR%\" >nul
-    copy /Y "%TARGET_RELEASE_DIR%\whisper-server.exe" "%TARGET_BIN_DIR%\" >nul
-    if not exist "bin" mkdir "bin"
-    copy /Y "%TARGET_RELEASE_DIR%\whisper-cli.exe" "bin\" >nul
-    copy /Y "%TARGET_RELEASE_DIR%\whisper-server.exe" "bin\" >nul
-    exit /b 0
-)
-
-REM 3. Check if pre-compiled binaries are already cached
+REM 2. Check if pre-compiled binaries are already cached
 if exist "%CACHE_DIR%\whisper-cli.exe" if exist "%CACHE_DIR%\whisper-server.exe" (
     echo [+] Reusing cached whisper.cpp binaries from: %CACHE_DIR%
     if not exist "%TARGET_RELEASE_DIR%" mkdir "%TARGET_RELEASE_DIR%"
@@ -86,14 +76,12 @@ set "ROOT_DIR=%cd%"
 cd "%WHISPER_DIR%"
 if exist build rmdir /s /q build
 
-REM Detect CUDA Toolkit
-where nvcc >nul 2>&1
-if %ERRORLEVEL% EQU 0 (
-    echo [+] NVIDIA CUDA compiler detected! Enabling CUDA GPU acceleration...
-    "%CMAKE_BIN%" -B build -A x64 -DGGML_CUDA=ON -DWHISPER_BUILD_TESTS=OFF
-) else (
-    echo [*] CUDA not found. Compiling for CPU with AVX2 optimizations...
-    "%CMAKE_BIN%" -B build -A x64 -DGGML_AVX2=ON -DWHISPER_BUILD_TESTS=OFF
+"%CMAKE_BIN%" -B build -A x64 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_OPENMP=OFF -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DWHISPER_BUILD_TESTS=OFF
+if !ERRORLEVEL! NEQ 0 (
+    echo [-] Error: CMake configuration failed!
+    cd /d "%ROOT_DIR%"
+    popd
+    exit /b 1
 )
 
 echo [*] Building targets (whisper-cli, whisper-server) with Release configuration...
@@ -106,6 +94,7 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b 1
 )
 
+cd /d "%ROOT_DIR%"
 echo [+] Compilation successful!
 echo     Binaries are in: %TARGET_RELEASE_DIR%\
 
@@ -122,5 +111,4 @@ copy /Y "%TARGET_RELEASE_DIR%\whisper-cli.exe" "%CACHE_DIR%\" >nul
 copy /Y "%TARGET_RELEASE_DIR%\whisper-server.exe" "%CACHE_DIR%\" >nul
 echo [+] Saved compiled whisper.cpp binaries to runner cache (%CACHE_DIR%)!
 
-cd /d "%ROOT_DIR%"
 popd
