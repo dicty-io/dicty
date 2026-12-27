@@ -1378,7 +1378,10 @@ class TranscribeService:
                 fallback_id, fallback_path = local_fallback_model(mm)
                 if fallback_path:
                     self.whisper_model_path = fallback_path
-                    selected_local_model = fallback_id
+                    # On Windows the selected model is usually only there in faster-whisper's
+                    # format. It has to be used then, and the other one only if it fails.
+                    if is_cloud_model or not (sys.platform == "win32" and mm._is_hf_cached(active_model_id)):
+                        selected_local_model = fallback_id
 
             if fallback_reason:
                 # Tell the client, so the user learns why dictation is local
