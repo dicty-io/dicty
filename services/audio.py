@@ -16,6 +16,34 @@ def play_resume_chime():
     # Audio feedback is handled natively by the client application (Tauri / Mac)
     pass
 
+def decode_to_wav(source, out_wav):
+    """
+    Write the audio of any sound or video file as 16 kHz mono WAV.
+
+    Uses PyAV, which the Windows engine ships for faster-whisper. Raises ImportError
+    where it isn't installed, and ValueError if the file has no readable audio.
+    """
+    import wave
+
+    import av
+
+    try:
+        with av.open(source) as container, wave.open(out_wav, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            if not container.streams.audio:
+                raise ValueError("This file has no sound.")
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            for frame in container.decode(audio=0):
+                for part in resampler.resample(frame):
+                    wav.writeframes(part.to_ndarray().tobytes())
+            for part in resampler.resample(None):
+                wav.writeframes(part.to_ndarray().tobytes())
+    except av.FFmpegError as e:
+        raise ValueError("Dicty can't read this file. Please try another format.") from e
+
+
 def mix_audio(sys_wav, mic_wav, out_wav):
     has_sys = os.path.exists(sys_wav) and os.path.getsize(sys_wav) > 100
     has_mic = os.path.exists(mic_wav) and os.path.getsize(mic_wav) > 100
