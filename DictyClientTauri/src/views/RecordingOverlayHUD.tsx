@@ -310,6 +310,9 @@ export const RecordingOverlayHUD: React.FC = () => {
       if (event.payload?.profile_id) setActiveProfileId(event.payload.profile_id);
       if (event.payload?.profile_name) setActiveProfileName(event.payload.profile_name);
       if (event.payload?.mode) setActiveMode(event.payload.mode);
+      if (typeof event.payload?.manual_override_active === "boolean") {
+        setIsManualOverrideActive(event.payload.manual_override_active);
+      }
       if (event.payload?.whisper_model) {
         localStorage.setItem("dicty_active_model", event.payload.whisper_model);
       }

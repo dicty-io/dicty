@@ -62,8 +62,7 @@ export function activateProfile(profile: ProfileItem, isUserPick = true): void {
   }
   syncProfileToRust(profile);
   if (profile.whisperModel) engineApi.setActiveModel(profile.whisperModel).catch(() => {});
-  if (isUserPick) invoke("set_manual_override_active", { active: true }).catch(() => {});
-  invoke("set_active_mode", { profileId: profile.id }).catch(() => {});
+  invoke("set_active_mode", { profileId: profile.id, manual: isUserPick }).catch(() => {});
   const mode = engineModeForProfile(modesStore.getSnapshot(), profile);
   if (mode?.id) modesStore.setActiveMode(mode.id);
   window.dispatchEvent(new Event("storage"));

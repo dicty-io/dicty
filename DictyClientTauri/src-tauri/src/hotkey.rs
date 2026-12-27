@@ -52,27 +52,94 @@ pub struct RunningAppInfo {
     pub pid: u32,
 }
 
-pub static RECORDING_OVERRIDE_MODE: Mutex<Option<String>> = Mutex::new(None);
-pub static MANUAL_OVERRIDE_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub static OVERRIDE_SCOPE: Mutex<String> = Mutex::new(String::new());
+/// Modes the user picked by hand, which go before the rules for single apps.
+struct ManualPicks {
+    /// For one recording only, from the overlay.
+    mode: Option<String>,
+    /// The active mode itself was picked by hand.
+    is_manual: bool,
+    /// How long that lasts. Empty until the webview has sent it.
+    scope: String,
+    /// Go up with each pick, to tell a new one from the one a recording used.
+    mode_count: u64,
+    manual_count: u64,
+    /// The counts at the stop of the recording that is being processed.
+    stopped_at: Option<(u64, u64)>,
+}
+
+impl ManualPicks {
+    const fn new() -> Self {
+        Self {
+            mode: None,
+            is_manual: false,
+            scope: String::new(),
+            mode_count: 0,
+            manual_count: 0,
+            stopped_at: None,
+        }
+    }
+
+    fn pick_mode(&mut self, mode: Option<String>) {
+        if mode.is_some() {
+            self.mode_count += 1;
+        }
+        self.mode = mode;
+    }
+
+    fn set_manual(&mut self, active: bool) {
+        if active {
+            self.manual_count += 1;
+        }
+        self.is_manual = active;
+    }
+
+    fn start(&mut self) -> (Option<String>, bool) {
+        self.stopped_at = None;
+        (self.mode.clone(), self.is_manual)
+    }
+
+    /// What the recording that ends now uses. Later picks belong to the next one.
+    fn stop(&mut self) -> (Option<String>, bool) {
+        self.stopped_at = Some((self.mode_count, self.manual_count));
+        (self.mode.clone(), self.is_manual)
+    }
+
+    /// The recording is done or cancelled. Its picks end with it, but not those
+    /// made while it was processed.
+    fn end(&mut self) {
+        let (mode_count, manual_count) =
+            self.stopped_at.take().unwrap_or((self.mode_count, self.manual_count));
+        if self.mode_count == mode_count {
+            self.mode = None;
+        }
+        let is_for_one_recording = self.scope.is_empty() || self.scope == "recording";
+        if is_for_one_recording && self.manual_count == manual_count {
+            self.is_manual = false;
+        }
+    }
+}
+
+static MANUAL_PICKS: Mutex<ManualPicks> = Mutex::new(ManualPicks::new());
+
+fn manual_picks() -> std::sync::MutexGuard<'static, ManualPicks> {
+    MANUAL_PICKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[tauri::command]
 pub fn set_recording_mode_override(mode_id: Option<String>) -> Result<(), String> {
-    let mut guard = RECORDING_OVERRIDE_MODE.lock().unwrap();
-    *guard = mode_id;
+    manual_picks().pick_mode(mode_id);
     Ok(())
 }
 
 #[tauri::command]
 pub fn set_manual_override_active(active: bool) -> Result<(), String> {
-    MANUAL_OVERRIDE_ACTIVE.store(active, Ordering::SeqCst);
+    manual_picks().set_manual(active);
     Ok(())
 }
 
 #[tauri::command]
 pub fn set_override_scope(scope: String) -> Result<(), String> {
-    let mut guard = OVERRIDE_SCOPE.lock().unwrap();
-    *guard = scope;
+    manual_picks().scope = scope;
     Ok(())
 }
 
@@ -418,7 +485,7 @@ pub async fn switch_mode_flow(app: &AppHandle) {
     let old_idx = CURRENT_PROFILE_INDEX.load(Ordering::SeqCst);
     let new_idx = (old_idx + 1) % total_len;
     CURRENT_PROFILE_INDEX.store(new_idx, Ordering::SeqCst);
-    MANUAL_OVERRIDE_ACTIVE.store(true, Ordering::SeqCst);
+    manual_picks().set_manual(true);
 
     let (id, name, mode) = {
         let reg_guard = REGISTERED_PROFILES.lock().unwrap();
@@ -466,7 +533,8 @@ pub async fn switch_mode_flow(app: &AppHandle) {
         "format_style": format_style,
         "whisper_model": whisper_model,
         "index": new_idx,
-        "total": total_len
+        "total": total_len,
+        "manual_override_active": true
     });
     let _ = app.emit("dicty:mode-changed", payload);
 }
@@ -653,12 +721,11 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
         if let Some(ref app_info) = target_app {
             start_params.push(("app_id".to_string(), app_info.app_id.clone()));
         }
-        if let Some(ref override_mode) = *RECORDING_OVERRIDE_MODE.lock().unwrap() {
-            start_params.push(("mode_override".to_string(), override_mode.clone()));
+        let (override_mode, is_manual) = manual_picks().start();
+        if let Some(override_mode) = override_mode {
+            start_params.push(("mode_override".to_string(), override_mode));
         }
-        if MANUAL_OVERRIDE_ACTIVE.load(Ordering::SeqCst) {
-            start_params.push(("manual_override_active".to_string(), "true".to_string()));
-        }
+        start_params.push(("manual_override_active".to_string(), is_manual.to_string()));
         let start_url = engine_http::url("/recording/start");
         // Opening a Bluetooth microphone can take seconds. Giving up early would
         // leave the engine recording with nothing on screen.
@@ -703,6 +770,7 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                             "profile_name": profile_name,
                             "app_id": target_app.as_ref().map(|a| a.app_id.clone()),
                             "app_name": target_app.as_ref().map(|a| a.app_name.clone()),
+                            "manual_override_active": is_manual,
                         }),
                     );
 
@@ -840,12 +908,12 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
             form_params.push(("target_app_name".to_string(), app_info.app_name.clone()));
             form_params.push(("target_app_bundle_id".to_string(), app_info.app_id.clone()));
         }
-        if let Some(ref override_mode) = *RECORDING_OVERRIDE_MODE.lock().unwrap() {
-            form_params.push(("mode_override".to_string(), override_mode.clone()));
+        let (override_mode, is_manual) = manual_picks().stop();
+        if let Some(override_mode) = override_mode {
+            form_params.push(("mode_override".to_string(), override_mode));
         }
-        if MANUAL_OVERRIDE_ACTIVE.load(Ordering::SeqCst) {
-            form_params.push(("manual_override_active".to_string(), "true".to_string()));
-        }
+        // Always sent, so that "Resume Auto" during the recording counts.
+        form_params.push(("manual_override_active".to_string(), is_manual.to_string()));
 
         let res = engine_http::send(infer_client.post(&stop_url).form(&form_params)).await;
         let t_backend_ms = t_stop_0.elapsed().as_millis();
@@ -858,7 +926,7 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
 
         // A mode picked for this recording must not reach the next one, also when it failed.
         if !matches!(res, Ok(ref resp) if resp.status().is_success()) {
-            clear_recording_override();
+            manual_picks().end();
         }
 
         match res {
@@ -983,14 +1051,14 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                             let _ = app.emit("dicty:app-rule-suggestion", sug.clone());
                         }
 
-                        clear_recording_override();
+                        manual_picks().end();
                     } else {
                         let msg = json
                             .get("message")
                             .and_then(|m| m.as_str())
                             .unwrap_or("Empty or ignored audio");
                         println!("[*] [DICTATION TRIGGER] Finished with no text: {}", msg);
-                        clear_recording_override();
+                        manual_picks().end();
                         let _ = app.emit(
                             "dicty:recording-state-changed",
                             serde_json::json!({
@@ -1002,6 +1070,7 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                         );
                     }
                 } else {
+                    manual_picks().end();
                     eprintln!("[!] [DICTATION TRIGGER] Failed to parse JSON response from /recording/stop");
                     let _ = app.emit(
                         "dicty:recording-state-changed",
@@ -1031,15 +1100,6 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                 hide_overlay(app);
             }
         }
-    }
-}
-
-/// A mode picked for one recording ends with that recording
-fn clear_recording_override() {
-    *RECORDING_OVERRIDE_MODE.lock().unwrap() = None;
-    let scope = OVERRIDE_SCOPE.lock().unwrap().clone();
-    if scope.is_empty() || scope == "recording" {
-        MANUAL_OVERRIDE_ACTIVE.store(false, Ordering::SeqCst);
     }
 }
 
@@ -1108,7 +1168,7 @@ pub async fn cancel_recording_flow(app: &AppHandle) {
     IS_RECORDING_LOCAL.store(false, Ordering::SeqCst);
     IS_PAUSED_LOCAL.store(false, Ordering::SeqCst);
     let _ = set_pause_shortcut_active(app, false);
-    clear_recording_override();
+    manual_picks().end();
     hide_overlay(app);
 
     // Put other audio back if Dicty changed it
@@ -1449,9 +1509,21 @@ pub fn get_running_applications() -> Result<Vec<RunningAppInfo>, String> {
     }
 }
 
-/// Tauri command to set the active mode by profile id
+/// Tauri command to set the active mode by profile id. `manual` says that the user
+/// picked it, so it goes before the rules for single apps.
 #[tauri::command]
-pub fn set_active_mode(app: AppHandle, profile_id: String) -> Result<serde_json::Value, String> {
+pub fn set_active_mode(
+    app: AppHandle,
+    profile_id: String,
+    manual: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let mark_pick = || {
+        let mut picks = manual_picks();
+        if manual == Some(true) {
+            picks.set_manual(true);
+        }
+        picks.is_manual
+    };
     // 1. Try to find in registered profiles first
     let reg_guard = REGISTERED_PROFILES.lock().unwrap();
     let reg_found = reg_guard.as_ref().and_then(|list| {
@@ -1464,6 +1536,7 @@ pub fn set_active_mode(app: AppHandle, profile_id: String) -> Result<serde_json:
 
     if let Some((idx, item, total)) = reg_found {
         CURRENT_PROFILE_INDEX.store(idx, Ordering::SeqCst);
+        let is_manual = mark_pick();
         let format_style = get_profile_format_style(&item.id);
         let whisper_model = get_profile_model(&item.id);
 
@@ -1481,7 +1554,8 @@ pub fn set_active_mode(app: AppHandle, profile_id: String) -> Result<serde_json:
             "format_style": format_style,
             "whisper_model": whisper_model,
             "index": idx,
-            "total": total
+            "total": total,
+            "manual_override_active": is_manual
         });
         let _ = app.emit("dicty:mode-changed", payload.clone());
         println!("[*] [MODE SWITCHER] Active mode set via command: {} ({}) with model '{}' and style '{}'", item.name, item.id, whisper_model, format_style);
@@ -1491,6 +1565,7 @@ pub fn set_active_mode(app: AppHandle, profile_id: String) -> Result<serde_json:
     // 2. Fallback to static PROFILES
     if let Some(idx) = PROFILES.iter().position(|(id, ..)| *id == profile_id) {
         CURRENT_PROFILE_INDEX.store(idx, Ordering::SeqCst);
+        let is_manual = mark_pick();
         let (id, name, mode, _) = PROFILES[idx];
         let format_style = get_profile_format_style(id);
         let whisper_model = get_profile_model(id);
@@ -1509,7 +1584,8 @@ pub fn set_active_mode(app: AppHandle, profile_id: String) -> Result<serde_json:
             "format_style": format_style,
             "whisper_model": whisper_model,
             "index": idx,
-            "total": PROFILES.len()
+            "total": PROFILES.len(),
+            "manual_override_active": is_manual
         });
         let _ = app.emit("dicty:mode-changed", payload.clone());
         println!("[*] [MODE SWITCHER] Active mode set via command: {} ({}) with model '{}' and style '{}'", name, id, whisper_model, format_style);
@@ -1907,6 +1983,64 @@ mod tests {
         for key in ["Ctrl + Space", "Ctrl + Shift + P", "Alt + Shift + M", "Win + Shift + M", "F8"] {
             assert!(parse_shortcut(key).is_ok(), "{key}");
         }
+    }
+
+    #[test]
+    fn picks_end_with_the_recording_they_were_made_for() {
+        for scope in ["", "recording"] {
+            let mut picks = ManualPicks::new();
+            picks.scope = scope.into();
+            picks.start();
+            picks.set_manual(true);
+            picks.pick_mode(Some("email".into()));
+            assert_eq!(picks.stop(), (Some("email".into()), true));
+            picks.end();
+            assert_eq!(picks.start(), (None, false));
+        }
+    }
+
+    #[test]
+    fn picks_made_while_processing_are_for_the_next_recording() {
+        let mut picks = ManualPicks::new();
+        picks.pick_mode(Some("email".into()));
+        picks.stop();
+        picks.set_manual(true);
+        picks.end();
+        // The old choice for one recording must not win over the new mode.
+        assert_eq!(picks.start(), (None, true));
+
+        picks.stop();
+        picks.pick_mode(Some("code".into()));
+        picks.end();
+        assert_eq!(picks.start(), (Some("code".into()), false));
+    }
+
+    #[test]
+    fn a_manual_mode_can_stay_until_it_is_switched_back() {
+        let mut picks = ManualPicks::new();
+        picks.scope = "manual".into();
+        picks.set_manual(true);
+        picks.pick_mode(Some("email".into()));
+        picks.stop();
+        picks.end();
+        assert_eq!(picks.start(), (None, true));
+        picks.set_manual(false);
+        assert_eq!(picks.stop(), (None, false));
+    }
+
+    #[test]
+    fn cancelling_drops_only_the_picks_of_that_recording() {
+        let mut picks = ManualPicks::new();
+        picks.start();
+        picks.set_manual(true);
+        picks.end();
+        assert!(!picks.is_manual, "cancelled while recording");
+
+        picks.start();
+        picks.stop();
+        picks.set_manual(true);
+        picks.end();
+        assert!(picks.is_manual, "cancelled while processing");
     }
 
     #[test]
