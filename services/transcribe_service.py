@@ -232,8 +232,10 @@ def load_faster_whisper(model_size: str):
             _check_run(model)
         except Exception as e:
             if not _is_cuda_error(e):
+                if model is not None:
+                    _abandoned_models.append(model)
                 # Raises again when the model is the problem, for example when it can't be downloaded.
-                _load_on_cpu(model_size)
+                return _load_on_cpu(model_size)
             return _leave_cuda(model_size, e, model)
         _faster_whisper_cache[model_size] = model
         print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} ({compute_type}).")
@@ -252,7 +254,9 @@ def prewarm_faster_whisper(target_model: str = None):
     dictation doesn't wait for it.
     """
     try:
-        model_size = resolve_faster_whisper_model_name(target_model)
+        # An English-only model was downloaded as such, so it must not become the multilingual one.
+        language = "en" if (target_model or "").endswith(".en") else "auto"
+        model_size = resolve_faster_whisper_model_name(target_model, language)
         _check_run(load_faster_whisper(model_size))
         print(f"[+] faster-whisper '{model_size}' is ready for the first dictation.")
     except Exception as e:
@@ -922,6 +926,8 @@ class TranscribeService:
         try:
             result_text = run_or_leave_cuda()
         except Exception as e:
+            if _cuda_failed and _device_of(model) != "cpu":
+                raise  # There is no working model to try again with.
             print(f"[!] faster-whisper error ({e}). Retrying transcription with vad_filter=False...")
             kwargs["vad_filter"] = False
             kwargs.pop("vad_parameters", None)

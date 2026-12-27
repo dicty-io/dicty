@@ -47,6 +47,8 @@ class CudaFallbackTests(unittest.TestCase):
         self.runs = []        # (device, is the user's recording)
         self.fail_load = False
         self.good_cuda_runs = 0
+        self.cpu_error = None
+        self.download_errors = 0
         test = self
 
         class Model:
@@ -54,6 +56,11 @@ class CudaFallbackTests(unittest.TestCase):
                 test.loads.append(device)
                 if size == "missing-org/model":
                     raise OSError("Cannot find the model on the disk")
+                if test.download_errors:
+                    test.download_errors -= 1
+                    raise OSError("Connection reset")
+                if device == "cpu" and test.cpu_error:
+                    raise test.cpu_error
                 if device == "cuda" and test.fail_load:
                     raise RuntimeError("CUDA driver version is insufficient")
                 self.model = types.SimpleNamespace(device=device)
@@ -101,6 +108,27 @@ class CudaFallbackTests(unittest.TestCase):
             transcribe_service.load_faster_whisper("missing-org/model")
         self.assertEqual(self.transcribe(), "Hello.")
         self.assertEqual(self.service.last_device, "cuda")
+
+    def test_download_error_does_not_count_against_the_card(self):
+        self.good_cuda_runs = 9
+        self.download_errors = 1
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assertEqual(self.service.last_device, "cpu")
+        self.assertEqual(self.transcribe("small"), "Hello.")
+        self.assertEqual(self.service.last_device, "cuda")
+
+    def test_failed_card_is_not_tried_again_without_a_cpu_model(self):
+        self.good_cuda_runs = 1
+        self.cpu_error = RuntimeError("no memory for the model")
+        with self.assertRaisesRegex(RuntimeError, "no memory"):
+            self.transcribe()
+        self.assertEqual(self.runs.count(("cuda", True)), 1)
+
+    def test_prewarm_loads_the_english_model_that_was_downloaded(self):
+        for model, loaded in (("base.en", "base.en"), ("base", "base")):
+            with patch.object(transcribe_service, "load_faster_whisper", side_effect=RuntimeError("stop")) as load:
+                transcribe_service.prewarm_faster_whisper(model)
+            load.assert_called_once_with(loaded)
 
     def test_first_run_fails_before_the_recording_is_used(self):
         self.assertEqual(self.transcribe(), "Hello.")
