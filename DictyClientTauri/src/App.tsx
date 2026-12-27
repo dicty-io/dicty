@@ -29,6 +29,7 @@ import { startTrayMenuSync } from "./services/trayMenu";
 import { startAppThemeSync } from "./services/themeService";
 import { startUpdateChecks } from "./services/updateService";
 import { getStoredShortcuts, registerShortcuts } from "./services/shortcuts";
+import { startProviderKeySync, syncTextModel } from "./services/textModel";
 import { syncStoredSoundConfig } from "./services/soundEffects";
 import { useArchitectureTask } from "./services/architectureTaskService";
 
@@ -155,6 +156,7 @@ export default function App() {
       startDesktopSettingsSync(),
       startTrayMenuSync(),
       startAppThemeSync(),
+      startProviderKeySync(),
       startUpdateChecks(),
     ];
     return () => stops.forEach((stop) => stop());
@@ -184,18 +186,7 @@ export default function App() {
       } catch {}
 
       // Synchronize LLM configuration to Rust layer
-      try {
-        const llmProvider = localStorage.getItem("llmProvider") || "openrouter";
-        const llmModel = localStorage.getItem("llmModel") || "qwen/qwen-3.5-flash";
-        const llmApiKey = localStorage.getItem("llmApiKey") || localStorage.getItem("openaiApiKey") || "";
-        const llmBaseUrl = localStorage.getItem("llmBaseUrl") || "http://localhost:1234/v1";
-        invoke("set_llm_config", {
-          provider: llmProvider,
-          model: llmModel,
-          apiKey: llmApiKey,
-          baseUrl: llmBaseUrl,
-        }).catch(() => {});
-      } catch {}
+      syncTextModel();
     } catch {}
   }, []);
 
@@ -280,6 +271,7 @@ export default function App() {
                   }
                 } catch {}
               }
+              syncTextModel();
               await engineApi.submitToken(token);
               window.dispatchEvent(new Event("storage"));
             } catch (err) {

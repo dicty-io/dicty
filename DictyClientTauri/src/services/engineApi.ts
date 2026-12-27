@@ -234,6 +234,9 @@ export const engineApi = {
       llm_model?: string;
       llm_api_key?: string;
       openai_api_key?: string;
+      model_id?: string;
+      speech_route?: string;
+      translate_to_english?: boolean;
     }
   ) {
     const res = await engineFetch(`/history/reprocess/${encodeURIComponent(recordId)}`, {
