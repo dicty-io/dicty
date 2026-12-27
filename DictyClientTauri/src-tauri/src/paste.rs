@@ -279,17 +279,30 @@ async fn wait_for_modifiers_released() {
 
 /// The text selected in the app in front. Accessibility is asked first because that
 /// leaves the clipboard alone. Apps that don't support it get a copy command.
-pub async fn selected_text() -> Option<String> {
+///
+/// An error is a message for the user.
+pub async fn selected_text() -> Result<Option<String>, &'static str> {
+    let window = foreground_window();
     let text = match tokio::task::spawn_blocking(crate::edit_learning::selected_text)
         .await
-        .ok()?
+        .unwrap_or(Selection::Unknown)
     {
         Selection::Text(text) => Some(text),
         Selection::Private => None,
-        Selection::Unknown => copy_selection().await,
+        Selection::Unknown => copy_selection(window).await?,
     };
-    text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
+    Ok(text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()))
 }
+
+fn foreground_window() -> isize {
+    #[cfg(target_os = "windows")]
+    return unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize;
+    #[cfg(not(target_os = "windows"))]
+    0
+}
+
+#[cfg(target_os = "windows")]
+const CLIPBOARD_IN_THE_WAY: &str = "Dicty can't read this selection without losing what is on your clipboard. Copy some text first, then press the read-aloud shortcut again.";
 
 /// What accessibility says about the selection in the app in front
 pub enum Selection {
@@ -300,15 +313,22 @@ pub enum Selection {
 }
 
 /// Copies the selection, reads it and puts back what was on the clipboard before.
+/// Only `window` was checked for a password field, so no other window gets the copy.
 #[cfg(target_os = "windows")]
-async fn copy_selection() -> Option<String> {
-    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+async fn copy_selection(window: isize) -> Result<Option<String>, &'static str> {
+    use windows::Win32::System::DataExchange::{CountClipboardFormats, GetClipboardSequenceNumber};
 
     wait_for_modifiers_released().await;
     let backup = tokio::task::spawn_blocking(ClipboardBackup::snapshot)
         .await
         .ok()
         .flatten();
+    if backup.is_none() && unsafe { CountClipboardFormats() } != 0 {
+        return Err(CLIPBOARD_IN_THE_WAY);
+    }
+    if foreground_window() != window {
+        return Ok(None);
+    }
     let before = unsafe { GetClipboardSequenceNumber() };
     send_copy_keys();
 
@@ -322,27 +342,31 @@ async fn copy_selection() -> Option<String> {
         }
     }
     if !has_copied {
-        return None;
+        return Ok(None);
     }
     // The app may still be adding other formats.
     tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-    tokio::task::spawn_blocking(move || {
+    let text = tokio::task::spawn_blocking(move || {
+        let copied = unsafe { GetClipboardSequenceNumber() };
         let text = Clipboard::new().and_then(|mut cb| cb.get_text()).ok();
-        if let Some(backup) = backup {
-            if let Err(e) = backup.restore() {
+        // The user may have copied something else in the meantime.
+        if unsafe { GetClipboardSequenceNumber() } == copied {
+            let restored = match backup {
+                Some(backup) => backup.restore(),
+                None => Clipboard::new().and_then(|mut cb| cb.clear()),
+            };
+            if let Err(e) = restored {
                 eprintln!("[!] [CLIPBOARD] Could not restore the clipboard: {:?}", e);
             }
         }
         text
-    })
-    .await
-    .ok()
-    .flatten()
+    });
+    Ok(text.await.ok().flatten())
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn copy_selection() -> Option<String> {
-    None
+async fn copy_selection(_window: isize) -> Result<Option<String>, &'static str> {
+    Ok(None)
 }
 
 /// Sends Ctrl+Insert. It copies like Ctrl+C, but doesn't stop the running program

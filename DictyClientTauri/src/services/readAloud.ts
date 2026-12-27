@@ -78,7 +78,8 @@ export const readAloudSettings = {
   },
 
   update(patch: Partial<ReadAloudSettings>) {
-    settings = { ...settings, ...patch };
+    // The other window may have just changed something, like whether to save.
+    settings = { ...read(), ...patch };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
@@ -110,8 +111,13 @@ export function useReadAloudStatus(): ReadAloudStatus {
       setStatus(event.payload.status);
     }).then(
       (fn) => {
-        if (stopped) fn();
-        else unlisten = fn;
+        if (stopped) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        // The player only reports changes by itself.
+        emit("dicty:read-aloud-state-request").catch(() => {});
       },
       () => {}
     );
