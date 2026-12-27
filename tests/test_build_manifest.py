@@ -124,6 +124,7 @@ class TestBuildManifestCompleteness(unittest.TestCase):
         self.assertIn("collect_data_files('faster_whisper')", spec)
         self.assertIn("'piper_tts'", spec)
         self.assertIn("subdir='espeak-ng-data'", spec)
+        self.assertIn("'nvidia/cublas/bin'", spec)
 
     def test_spec_file_exists(self):
         self.assertTrue(os.path.exists(os.path.join(PROJECT_ROOT, "dicty_engine.spec")))

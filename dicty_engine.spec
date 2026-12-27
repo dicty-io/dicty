@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
+import glob
 import os
+import sys
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
 
 # Ensure optional runtime config file exists so PyInstaller packaging does not fail on clean checkouts
@@ -48,6 +50,21 @@ binaries += collect_dynamic_libs('ctranslate2')
 # How words are pronounced. Without it Piper ends the whole engine at the first word.
 for package in ('piper_tts', 'piper'):  # its new and its old name
     datas += collect_data_files(package, subdir='espeak-ng-data')
+if sys.platform == 'win32':
+    # The NVIDIA libraries for speech recognition on the graphics card. The folder has to
+    # stay the same, so that an update replaces the files of the version before.
+    cublas = [os.path.join(folder, 'nvidia', 'cublas') for folder in sys.path
+              if os.path.isdir(os.path.join(folder, 'nvidia', 'cublas', 'bin'))][:1]
+    for folder in cublas:
+        for name in ('cublas64_12.dll', 'cublasLt64_12.dll'):
+            binaries += [(path, 'nvidia/cublas/bin') for path in glob.glob(os.path.join(folder, 'bin', name))]
+        licenses = os.path.join(folder, '..', '..', 'nvidia_cublas_cu12-*.dist-info', 'licenses', '*')
+        datas += [(path, 'nvidia/cublas') for path in glob.glob(licenses)]
+    # PyInstaller only warns about missing files, and the engine then fails on the user's PC.
+    packed = {os.path.basename(entry[0]) for entry in datas + binaries}
+    missing = {'silero_vad_v6.onnx', 'phontab', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudnn64_9.dll'} - packed
+    if missing:
+        raise SystemExit(f"[-] Not found: {', '.join(sorted(missing))}. Install requirements-windows.txt first.")
 tmp_ret = collect_all('onnxruntime')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('kokoro_onnx')
@@ -100,6 +117,6 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=True,
-    upx_exclude=[],
+    upx_exclude=['cublas64_12.dll', 'cublasLt64_12.dll', 'cudnn64_9.dll'],
     name='dicty_engine',
 )

@@ -25,6 +25,15 @@ class WhisperDeviceTests(unittest.TestCase):
     def test_uses_the_graphics_card_when_its_library_is_there(self):
         self.assertEqual(self.device(has_cublas=True), ("cuda", "float16"))
 
+    def test_libraries_are_not_loaded_without_a_graphics_card(self):
+        with patch("sys.platform", "win32"), \
+                patch.object(transcribe_service, "is_nvidia_gpu_available", return_value=False), \
+                patch("ctypes.CDLL") as load, patch("ctypes.WinDLL", create=True) as load_by_name:
+            transcribe_service.setup_nvidia_cuda_dlls()
+            self.assertEqual(transcribe_service.get_whisper_device_and_compute_type(), ("cpu", "int8"))
+        load.assert_not_called()
+        load_by_name.assert_not_called()
+
     def test_missing_library_is_noticed_on_windows(self):
         with patch("sys.platform", "win32"), \
                 patch("ctypes.WinDLL", side_effect=OSError("not found"), create=True):

@@ -26,13 +26,25 @@ _cuda_failed = False
 # Models that failed on the card. Using or freeing one can hang, so they are only kept.
 _abandoned_models = []
 
+def is_nvidia_gpu_available() -> bool:
+    """
+    Checks if an NVIDIA GPU is physically present on the Windows machine.
+    """
+    import sys
+    if sys.platform == "win32":
+        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        if os.path.isfile(os.path.join(system32, "nvcuda.dll")):
+            return True
+    return False
+
 def setup_nvidia_cuda_dlls():
     """
     On Windows, ensures that NVIDIA CUDA cuBLAS runtime DLLs from pip wheels
     (nvidia-cublas-cu12) or local environment are discoverable and loaded.
     """
     import sys
-    if sys.platform != "win32":
+    # Loaded, the libraries take about 150 MB of memory, so only with a card.
+    if sys.platform != "win32" or not is_nvidia_gpu_available():
         return
         
     candidate_roots = []
@@ -84,20 +96,9 @@ def setup_nvidia_cuda_dlls():
 # Initialize CUDA DLL paths immediately on module import
 setup_nvidia_cuda_dlls()
 
-def is_nvidia_gpu_available() -> bool:
-    """
-    Checks if an NVIDIA GPU is physically present on the Windows machine.
-    """
-    import sys
-    if sys.platform == "win32":
-        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
-        if os.path.isfile(os.path.join(system32, "nvcuda.dll")):
-            return True
-    return False
-
 def is_cublas_available() -> bool:
     """
-    Checks if faster-whisper's CUDA library can be loaded. It is not part of the installer.
+    Checks if faster-whisper's CUDA library can be loaded. A development setup may lack it.
     Without it a model still loads on CUDA, but transcribing with it fails or hangs.
     """
     import sys
@@ -118,6 +119,8 @@ def get_whisper_device_and_compute_type():
     Returns (device, compute_type).
     """
     if _cuda_failed:
+        return "cpu", "int8"
+    if sys.platform == "win32" and not is_nvidia_gpu_available():
         return "cpu", "int8"
     setup_nvidia_cuda_dlls()
     if not is_cublas_available():
