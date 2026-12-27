@@ -3,6 +3,7 @@
 //! round trip.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const ACTIVATION_HOLD: &str = "hold";
@@ -137,9 +138,29 @@ pub fn current() -> DictationSettings {
 /// Tauri command: the webview pushes the whole set at startup and on each change
 #[tauri::command]
 pub fn sync_dictation_settings(settings: DictationSettings) {
-    *SETTINGS
+    let mut current = SETTINGS
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(settings);
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let could_learn = current.as_ref().is_some_and(|old| old.may_learn_from_edits());
+    if could_learn && !settings.may_learn_from_edits() {
+        LEARNING_PERIOD.fetch_add(1, Ordering::SeqCst);
+    }
+    *current = Some(settings);
+}
+
+/// Goes up each time learning is switched off, also when that is only for a moment.
+static LEARNING_PERIOD: AtomicU64 = AtomicU64::new(0);
+
+/// The period in which Dicty may learn now. None while learning is off. What was
+/// started in an earlier period must be dropped.
+pub fn learning_period() -> Option<u64> {
+    let current = SETTINGS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    current
+        .as_ref()
+        .is_some_and(|settings| settings.may_learn_from_edits())
+        .then(|| LEARNING_PERIOD.load(Ordering::SeqCst))
 }
 
 #[cfg(test)]
@@ -204,6 +225,27 @@ mod tests {
         let params = sample().stop_params("prof_1", "dictation", "base");
         assert_eq!(value(&params, "author_name"), None);
         assert_eq!(value(&params, "device_id"), None);
+    }
+
+    #[test]
+    fn learning_that_was_switched_off_starts_anew() {
+        let learning = DictationSettings { learn_from_edits: true, ..Default::default() };
+        sync_dictation_settings(learning.clone());
+        let first = learning_period();
+        assert!(first.is_some());
+        sync_dictation_settings(learning.clone());
+        assert_eq!(learning_period(), first);
+
+        let mut incognito = learning.clone();
+        incognito.request_params = map(&[("incognito_mode", "true")]);
+        for off in [DictationSettings::default(), incognito] {
+            let before = learning_period();
+            sync_dictation_settings(off);
+            assert_eq!(learning_period(), None);
+            sync_dictation_settings(learning.clone());
+            assert!(learning_period().is_some());
+            assert_ne!(learning_period(), before);
+        }
     }
 
     #[test]
