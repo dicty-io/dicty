@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from typing import Optional
 from fastapi import Query
 from services.state import updater
+from services.update_manager import take_install_error
 
 router = APIRouter()
 
@@ -28,6 +29,11 @@ def update_check(
 async def update_progress():
     is_alive = bool(updater._update_thread and updater._update_thread.is_alive()) if hasattr(updater, "_update_thread") else False
     return {"progress": updater.download_progress, "is_updating": updater.is_updating or is_alive, "error": updater.last_error}
+
+@router.get("/update/last_install_error")
+def update_last_install_error():
+    """Why the installer failed before Dicty was opened again. Told only once."""
+    return {"error": take_install_error()}
 
 class ApplyUpdateRequest(BaseModel):
     download_url: Optional[str] = None

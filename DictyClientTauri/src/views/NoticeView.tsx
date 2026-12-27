@@ -312,8 +312,9 @@ export const NoticeView: React.FC = () => {
       break;
     }
     case "update": {
+      const { version } = current;
       const update = () => {
-        emit("dicty:update-now", {}).catch(() => {});
+        emit("dicty:update-now", { version }).catch(() => {});
         // Shows the progress, and what went wrong if it fails.
         openPage("updates");
       };

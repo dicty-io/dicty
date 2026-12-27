@@ -141,6 +141,7 @@ for /f %%p in ('type "%DICTY_WHISPER_PID_FILE%" 2^>nul') do taskkill /F /PID %%p
 ping 127.0.0.1 -n 2 > nul
 
 echo [*] Launching installer in passive update mode...
+del /f /q "%DICTY_UPDATE_RESULT%" >nul 2>&1
 start /wait "" "%DICTY_INSTALLER%" /P /UPDATE
 set "INSTALL_EXIT=%ERRORLEVEL%"
 echo [*] Installer exited with code %INSTALL_EXIT%
@@ -151,12 +152,16 @@ if "%INSTALL_EXIT%"=="0" (
     del /f /q "%DICTY_INSTALLER%" >nul 2>&1
 ) else (
     echo [-] Error: Installer failed with code %INSTALL_EXIT%. Leaving installer at "%DICTY_INSTALLER%" for inspection.
+    >"%DICTY_UPDATE_RESULT%" echo %INSTALL_EXIT%
 )
 
 :: Dicty was closed for the update, so it also comes back when the update failed.
 ping 127.0.0.1 -n 2 > nul
 echo [*] Relaunching Dicty...
-if exist "%LOCALAPPDATA%\Dicty\dicty-client-tauri.exe" (
+if exist "%DICTY_APP%" (
+    start "" "%DICTY_APP%"
+    echo [+] Launched "%DICTY_APP%"
+) else if exist "%LOCALAPPDATA%\Dicty\dicty-client-tauri.exe" (
     start "" "%LOCALAPPDATA%\Dicty\dicty-client-tauri.exe"
     echo [+] Launched %LOCALAPPDATA%\Dicty\dicty-client-tauri.exe
 ) else if exist "%LOCALAPPDATA%\Dicty\Dicty.exe" (
@@ -181,6 +186,34 @@ exit /b
 '''
 
 
+def _update_result_path() -> str:
+    """The update script leaves the installer's exit code here when it failed."""
+    return os.path.join(tempfile.gettempdir(), "dicty_update_result.txt")
+
+
+def take_install_error():
+    """What went wrong in the last installation, told once. None when nothing did."""
+    path = _update_result_path()
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            code = f.read().strip()
+        os.remove(path)
+    except OSError:
+        return None
+    return f"The update couldn't be installed (code {code[:12]}). Your data is unchanged. Please try again."
+
+
+def _installed_app_path() -> str:
+    """The app this engine was installed with, or "" when it runs on its own."""
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    for _ in range(4):
+        app = os.path.join(folder, "dicty-client-tauri.exe")
+        if os.path.isfile(app):
+            return app
+        folder = os.path.dirname(folder)
+    return ""
+
+
 def _windows_update_environment(installer_path: str, whisper_pid_file: str) -> dict:
     """Environment for the update script and the Dicty it starts again.
 
@@ -192,6 +225,8 @@ def _windows_update_environment(installer_path: str, whisper_pid_file: str) -> d
     }
     env["DICTY_INSTALLER"] = installer_path
     env["DICTY_WHISPER_PID_FILE"] = whisper_pid_file
+    env["DICTY_UPDATE_RESULT"] = _update_result_path()
+    env["DICTY_APP"] = _installed_app_path()
     return env
 
 

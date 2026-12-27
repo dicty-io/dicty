@@ -98,8 +98,23 @@ export function startUpdateChecks(): () => void {
   let isStopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unlisten: (() => void) | undefined;
+  let hasAskedForInstallError = false;
+
+  /// After a failed installation Dicty is opened again, and says so on the Updates page.
+  const showInstallError = async () => {
+    try {
+      const error = await engineApi.takeInstallError();
+      hasAskedForInstallError = true;
+      if (!error || state.isApplying) return;
+      setState({ error });
+      await invoke("open_main_page", { page: "updates" });
+    } catch (err) {
+      console.warn("Failed to read the result of the last update:", err);
+    }
+  };
 
   const check = async () => {
+    if (!hasAskedForInstallError) await showInstallError();
     const info = await fetchUpdate();
     if (isStopped) return;
     timer = setTimeout(check, info ? CHECK_INTERVAL_MS : RETRY_INTERVAL_MS);
@@ -112,8 +127,10 @@ export function startUpdateChecks(): () => void {
   check();
 
   // The user said yes in the notice window.
-  listen("dicty:update-now", async () => {
+  listen<{ version?: string }>("dicty:update-now", async ({ payload }) => {
     const info = await fetchUpdate();
+    // A newer version came out since the notice. The Updates page, which is open now, offers it.
+    if (info?.has_update && info.latest_version !== payload?.version) return;
     if (info?.has_update && info.download_url) applyUpdate(info.download_url, info.asset_name);
     else if (!info) setState({ error: "The update couldn't be started. Please try again." });
   }).then((stop) => {

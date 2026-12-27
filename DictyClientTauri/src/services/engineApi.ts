@@ -691,6 +691,12 @@ export const engineApi = {
     return await res.json();
   },
 
+  /// Why the last installation failed, or null. The engine tells it only once.
+  async takeInstallError(): Promise<string | null> {
+    const res = await engineFetch(`/update/last_install_error`);
+    return res.ok ? (await res.json()).error ?? null : null;
+  },
+
   async applyUpdate(downloadUrl?: string, assetName?: string) {
     const res = await engineFetch(`/update/apply`, {
       method: "POST",
