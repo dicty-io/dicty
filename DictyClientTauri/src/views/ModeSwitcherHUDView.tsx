@@ -41,7 +41,8 @@ export const ModeSwitcherHUDView: React.FC = () => {
 
     try {
       // 1. Set active mode on Tauri Rust layer (switches active model on engine, plays sound, emits dicty:mode-changed)
-      await invoke("set_active_mode", { profileId: target.id });
+      // The user's own pick goes before the rules for single apps.
+      await invoke("set_active_mode", { profileId: target.id, manual: true });
 
       // 2. Persist to localStorage & trigger local state sync
       localStorage.setItem("dicty_active_profile", target.id);

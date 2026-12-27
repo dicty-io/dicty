@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
 import { engineApi } from "./engineApi";
 import { engineModeForProfile, modesStore } from "./modesStore";
 import { getStoredProfiles } from "../types/profiles";
@@ -16,6 +17,10 @@ export interface DictationSettings {
   restoreClipboard: boolean;
   mediaBehavior: MediaBehavior;
   resumeMedia: boolean;
+  /// Offer misheard words that the user corrects as vocabulary.
+  learnFromEdits: boolean;
+  /// The user was already asked whether to turn that on.
+  learningOffered: boolean;
   incognito: boolean;
   authorName: string;
   /// Whisper language code, or "auto".
@@ -30,6 +35,8 @@ const KEYS: Record<keyof DictationSettings, string> = {
   restoreClipboard: "dicty_restore_clipboard",
   mediaBehavior: "dicty_media_behavior",
   resumeMedia: "dicty_resume_media",
+  learnFromEdits: "dicty_learn_from_edits",
+  learningOffered: "dicty_learning_offered",
   incognito: "dicty_incognito",
   authorName: "dicty_author_name",
   language: "dicty_language",
@@ -42,6 +49,8 @@ const DEFAULTS: DictationSettings = {
   restoreClipboard: false,
   mediaBehavior: "pause",
   resumeMedia: true,
+  learnFromEdits: false,
+  learningOffered: false,
   incognito: false,
   authorName: "",
   language: "auto",
@@ -174,6 +183,8 @@ function pushToNative() {
       restore_clipboard: state.restoreClipboard,
       media_behavior: state.mediaBehavior,
       resume_media: state.resumeMedia,
+      learn_from_edits: state.learnFromEdits,
+      learning_offered: state.learningOffered,
       request_params: requestParams(),
       profile_params: profileParams(),
       librarian_params: librarianParams(),
@@ -201,6 +212,9 @@ export const dictationSettings = {
       } catch {
         // Still applies until the app closes.
       }
+    }
+    if (patch.learnFromEdits === false || patch.incognito === true) {
+      emit("dicty:learning-stopped").catch(() => {});
     }
     listeners.forEach((listener) => listener());
     if ("inputDeviceName" in patch) {
@@ -230,6 +244,9 @@ export function startDictationSettingsSync(): () => void {
           if (!stopped) pushToNative();
           // Gives the engine's modes the ids of the profiles, for the tray menu too.
           await modesStore.migrateIfNeeded(getStoredProfiles());
+          // How long a mode picked by hand stays, from the App Rules page.
+          const scope = (await engineApi.getAppRules())?.settings?.override_scope;
+          if (scope && !stopped) await invoke("set_override_scope", { scope });
           return;
         }
       } catch {
@@ -240,6 +257,21 @@ export function startDictationSettingsSync(): () => void {
   };
   loadFromEngine();
 
+  // The notice window asks once whether Dicty may learn from corrections.
+  let unlistenAnswer: (() => void) | null = null;
+  listen<{ enable?: boolean }>("dicty:learning-answer", ({ payload }) => {
+    dictationSettings.update({
+      learningOffered: true,
+      ...(typeof payload?.enable === "boolean" ? { learnFromEdits: payload.enable } : {}),
+    });
+  }).then(
+    (unlisten) => {
+      if (stopped) unlisten();
+      else unlistenAnswer = unlisten;
+    },
+    () => {}
+  );
+
   const unsubscribe = modesStore.subscribe(pushToNative);
   // Workspace connections and API keys are saved from several pages.
   window.addEventListener("storage", pushToNative);
@@ -247,6 +279,7 @@ export function startDictationSettingsSync(): () => void {
   window.addEventListener("blur", pushToNative);
   return () => {
     stopped = true;
+    unlistenAnswer?.();
     unsubscribe();
     window.removeEventListener("storage", pushToNative);
     window.removeEventListener("blur", pushToNative);

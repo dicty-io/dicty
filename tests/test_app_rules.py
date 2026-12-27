@@ -474,6 +474,15 @@ class TestAppRulesPhase3Learning(unittest.TestCase):
         custom_rule = next(r for r in eff if r.get("match", {}).get("value") == app_id)
         self.assertTrue(custom_rule.get("suppress_suggestion"))
 
+    def test_manual_override_sent_at_stop_wins_over_the_start(self):
+        from routers.recording import effective_manual_override
+
+        self.assertFalse(effective_manual_override("false", True))
+        self.assertTrue(effective_manual_override("true", False))
+        # An app that sends nothing keeps the value from the start.
+        self.assertTrue(effective_manual_override("", True))
+        self.assertFalse(effective_manual_override("", False))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

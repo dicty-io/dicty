@@ -134,6 +134,19 @@ export const DictationPlaybackSettings: React.FC = () => {
           </Row>
         )}
 
+        {settings.autoPaste && (
+          <Row
+            title="Learn from my corrections"
+            description="When you fix a misheard word right after dictating, Dicty offers to add it to Words. Reads only the text around what it typed, never password fields, and is off in Incognito."
+          >
+            <ToggleSwitch
+              checked={settings.learnFromEdits}
+              onChange={(value) => update({ learnFromEdits: value })}
+              ariaLabel="Learn from my corrections"
+            />
+          </Row>
+        )}
+
         <Row
           title={
             <>

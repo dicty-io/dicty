@@ -18,6 +18,7 @@ import { InsightsView } from "./views/InsightsView";
 import { TextToVoiceView } from "./views/TextToVoiceView";
 import { RecordingOverlayHUD } from "./views/RecordingOverlayHUD";
 import { ModeSwitcherHUDView } from "./views/ModeSwitcherHUDView";
+import { NoticeView } from "./views/NoticeView";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { engineApi } from "./services/engineApi";
 import { engineFetch } from "./services/engineClient";
@@ -402,6 +403,10 @@ export default function App() {
     );
   }
 
+  if (currentWindowLabel === "notice" || window.location.search.includes("window=notice")) {
+    return <NoticeView />;
+  }
+
   // Check if this window is running as a dedicated standalone history window
   const isDedicatedHistoryWindow =
     currentWindowLabel === "history" ||
@@ -444,7 +449,7 @@ export default function App() {
         <div className="absolute top-4 right-4 z-50 max-w-md bg-rose-950/90 border border-rose-500/40 text-rose-200 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md flex items-start gap-3 animate-in fade-in slide-in-from-top-2">
           <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
           <div className="text-xs">
-            <p className="font-semibold text-rose-100">Dicty Engine Offline</p>
+            <p className="font-semibold text-rose-100">Something Went Wrong</p>
             <p className="text-rose-200/80 mt-0.5">{backendError}</p>
           </div>
           <button

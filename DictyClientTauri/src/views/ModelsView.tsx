@@ -25,6 +25,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { dictationSettings, useDictationSettings } from "../services/dictationSettings";
 import { engineApi } from "../services/engineApi";
+import { activateSpeechModel } from "../services/speechModel";
 import { getProviderIcon } from "../components/BrandIcons";
 import { OpenRouterExplorerModal } from "../components/OpenRouterExplorerModal";
 import { ToggleSwitch } from "../components/ToggleSwitch";
@@ -924,7 +925,7 @@ export const ModelsView: React.FC = () => {
             if (model.is_downloaded || model.is_cloud) {
               setActiveModelId(model.id);
               localStorage.setItem("dicty_active_model", model.id);
-              engineApi.setActiveModel(model.id).catch(() => {});
+              activateSpeechModel(model.id, model.name);
 
               // Associate selected model with the currently active mode profile
               try {
@@ -1174,7 +1175,7 @@ export const ModelsView: React.FC = () => {
                     e.stopPropagation();
                     setActiveModelId(model.id);
                     localStorage.setItem("dicty_active_model", model.id);
-                    engineApi.setActiveModel(model.id).catch(() => {});
+                    activateSpeechModel(model.id, model.name);
                   }}
                   className="text-white/30 hover:text-white transition-colors p-1"
                   title="Activate model"
@@ -1339,7 +1340,7 @@ export const ModelsView: React.FC = () => {
                         onClick={() => {
                           setActiveModelId(model.id);
                           localStorage.setItem("dicty_active_model", model.id);
-                          engineApi.setActiveModel(model.id).catch(() => {});
+                          activateSpeechModel(model.id, model.name);
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                           isActive
@@ -2032,7 +2033,7 @@ export const ModelsView: React.FC = () => {
           }
           setActiveModelId(modelId);
           localStorage.setItem("dicty_active_model", modelId);
-          engineApi.setActiveModel(modelId).catch(() => {});
+          activateSpeechModel(modelId, modelId);
         }}
       />
     </div>

@@ -144,7 +144,7 @@ fn parse_choice(id: &str) -> Option<(&str, &str)> {
         .filter(|(kind, _)| matches!(*kind, "mode" | "style" | "device"))
 }
 
-fn send_action(app: &AppHandle, kind: &str, value: &str) {
+pub fn send_action(app: &AppHandle, kind: &str, value: &str) {
     let _ = app.emit_to(
         "main",
         "dicty:tray-action",

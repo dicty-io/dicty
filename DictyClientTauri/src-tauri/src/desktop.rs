@@ -344,6 +344,51 @@ pub async fn set_overlay_mode(app: AppHandle, mini: bool) -> Result<(), String> 
     Ok(())
 }
 
+const NOTICE_WIDTH: f64 = 560.0;
+
+/// Tauri command: shows the notice window at the top of the screen with the mouse,
+/// or hides it. It never takes the focus from the app the user is typing in.
+#[tauri::command]
+pub async fn set_notice_visible(app: AppHandle, visible: bool, height: f64) -> Result<(), String> {
+    let notice = app
+        .get_webview_window("notice")
+        .ok_or_else(|| "The notice window is not open.".to_string())?;
+    if !visible {
+        return notice.hide().map_err(|e| e.to_string());
+    }
+    let cursor = app.cursor_position().unwrap_or_default();
+    let monitor = notice
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()
+        .or(notice.primary_monitor().ok().flatten())
+        .ok_or_else(|| "No screen found.".to_string())?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let width = (NOTICE_WIDTH * scale).round() as i32;
+    let mut top = area.position.y + (EDGE_MARGIN * scale).round() as i32;
+    if PLACEMENT.lock().unwrap().dock == Dock::Top {
+        // Below the recording overlay, which may still be there.
+        top += ((EXPANDED_SIZE.1 + EDGE_MARGIN) * scale).round() as i32;
+    }
+    let left = area.position.x + (area.size.width as i32 - width) / 2;
+    let _ = notice.set_position(PhysicalPosition::new(left, top));
+    let _ = notice.set_size(PhysicalSize::new(
+        width as u32,
+        (height.clamp(40.0, 300.0) * scale).round() as u32,
+    ));
+    notice.show().map_err(|e| e.to_string())?;
+    let _ = notice.set_always_on_top(true);
+    Ok(())
+}
+
+/// Tauri command: opens a page of the main window from one of the small windows
+#[tauri::command]
+pub fn open_main_page(app: AppHandle, page: String) {
+    show_main_window(&app);
+    crate::tray::send_action(&app, "open", &page);
+}
+
 /// The engine sends the microphone level here as text, 20 times a second.
 const VOLUME_ADDRESS: (std::net::Ipv4Addr, u16) = (std::net::Ipv4Addr::LOCALHOST, 55555);
 

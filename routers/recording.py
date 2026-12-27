@@ -55,6 +55,13 @@ def update_recording_status(payload: StatusUpdate):
     set_status(payload.status)
     return {"success": True}
 
+
+def effective_manual_override(sent: str, at_start: bool) -> bool:
+    """Whether the mode was picked by hand. What the app sends at the stop counts, as the
+    user may have gone back to automatic while recording."""
+    return sent.strip().lower() == "true" if sent.strip() else at_start
+
+
 @router.post("/recording/start")
 async def start_recording(device_id: int = None, language: str = "auto", is_muted: bool = False, mode: str = "dictation", use_vad_streaming: bool = False,
                           cloud_streaming: bool = True, cloud_route: str = "", translate_to_english: bool = False,
@@ -259,7 +266,7 @@ async def stop_recording(
     app_id: str = Form(""),
     domain: str = Form(""),
     mode_override: str = Form(""),
-    manual_override_active: str = Form("false"),
+    manual_override_active: str = Form(""),
     author_name: str = Form(""),
     speech_route: str = Form("")
 ):
@@ -364,7 +371,9 @@ async def stop_recording(
         effective_app_id = (app_id or target_app_bundle_id or getattr(recorder, "last_app_id", "")).strip()
         effective_domain = (domain or getattr(recorder, "last_domain", "")).strip()
         effective_mode_override = (mode_override or getattr(recorder, "last_mode_override", "")).strip()
-        effective_manual = (manual_override_active.lower() == "true") or getattr(recorder, "last_manual_override_active", False)
+        effective_manual = effective_manual_override(
+            manual_override_active, getattr(recorder, "last_manual_override_active", False)
+        )
 
         resolved_mode_id, resolved_mode_reason = app_rules_manager.resolve_mode(
             app_id=effective_app_id,
