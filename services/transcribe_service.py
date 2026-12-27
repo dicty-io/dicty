@@ -89,13 +89,32 @@ def is_nvidia_gpu_available() -> bool:
             return True
     return False
 
+def is_cublas_available() -> bool:
+    """
+    Checks if faster-whisper's CUDA library can be loaded. It is not part of the installer.
+    Without it a model still loads on CUDA, but transcribing with it fails or hangs.
+    """
+    import sys
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    try:
+        # winmode=0 also searches PATH, as CTranslate2 does.
+        ctypes.WinDLL("cublas64_12.dll", winmode=0)
+        return True
+    except OSError:
+        return False
+
 def get_whisper_device_and_compute_type():
     """
     Detects if NVIDIA CUDA is usable for faster-whisper.
-    Enforces CUDA on Windows when a physical NVIDIA GPU is available.
+    Enforces CUDA on Windows when a physical NVIDIA GPU and cuBLAS are available.
     Returns (device, compute_type).
     """
     setup_nvidia_cuda_dlls()
+    if not is_cublas_available():
+        print("[*] The NVIDIA cuBLAS library is missing. Using the CPU for faster-whisper.")
+        return "cpu", "int8"
     has_physical_gpu = is_nvidia_gpu_available()
     
     try:
