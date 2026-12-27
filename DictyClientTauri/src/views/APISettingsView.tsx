@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { SPEECH_PROVIDERS, pushProviderKeys, setTextModel, syncTextModel } from "../services/textModel";
 import {
   Sparkles,
   Cloud,
@@ -67,19 +68,14 @@ export const APISettingsView: React.FC = () => {
     return localStorage.getItem("notionApiKey") || "";
   });
 
+  const [speechKeys, setSpeechKeys] = useState<Record<string, string>>(() =>
+    Object.fromEntries(SPEECH_PROVIDERS.map((item) => [item.id, localStorage.getItem(item.storageKey) || ""]))
+  );
+
   // Saved feedback flags
   const [savedFlags, setSavedFlags] = useState<Record<string, boolean>>({});
   const [testingKeys, setTestingKeys] = useState<Record<string, boolean>>({});
   const [testResults, setTestResults] = useState<Record<string, string>>({});
-
-  const syncLLMConfigToRust = () => {
-    invoke("set_llm_config", {
-      provider: localStorage.getItem("llmProvider") || "openrouter",
-      model: localStorage.getItem("llmModel") || "qwen/qwen-3.5-flash",
-      apiKey: localStorage.getItem("llmApiKey") || localStorage.getItem("openaiApiKey") || "",
-      baseUrl: localStorage.getItem("llmBaseUrl") || "http://localhost:1234/v1",
-    }).catch(() => {});
-  };
 
   const handleSave = (key: string, storageKey: string, value: string) => {
     const isGit = ["github", "gitlab", "bitbucket"].includes(key);
@@ -87,7 +83,10 @@ export const APISettingsView: React.FC = () => {
     localStorage.setItem(storageKey, cleanValue);
     setSavedFlags((prev) => ({ ...prev, [key]: true }));
     if (["llmApiKey", "llmModel", "llmBaseUrl", "openaiApiKey"].includes(storageKey)) {
-      syncLLMConfigToRust();
+      syncTextModel();
+    }
+    if (storageKey === "llmApiKey" || SPEECH_PROVIDERS.some((item) => item.storageKey === storageKey)) {
+      pushProviderKeys().catch((err) => console.warn("Failed to send the keys to the engine:", err));
     }
     setTimeout(() => {
       setSavedFlags((prev) => ({ ...prev, [key]: false }));
@@ -117,8 +116,7 @@ export const APISettingsView: React.FC = () => {
 
   const handleSelectLLMProvider = (provider: "dicty_cloud" | "openrouter" | "local") => {
     setLlmProvider(provider);
-    localStorage.setItem("llmProvider", provider);
-    syncLLMConfigToRust();
+    setTextModel({ provider });
   };
 
   return (
@@ -372,6 +370,45 @@ export const APISettingsView: React.FC = () => {
               <Check className="w-2.5 h-2.5" /> Saved!
             </span>
           )}
+        </div>
+
+        {/* Speech providers that accept the user's own key */}
+        <div className="p-4 rounded-2xl bg-white/[0.025] border border-white/10 space-y-3 shadow-sm">
+          <div>
+            <div className="text-xs font-bold text-white">Cloud Speech Models</div>
+            <p className="text-[11px] text-white/50 mt-0.5">
+              Your own keys for the cloud speech models. Without one, these models need a Dicty Cloud sign-in.
+            </p>
+          </div>
+          {SPEECH_PROVIDERS.map(({ id, name, storageKey }) => (
+            <form
+              key={id}
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSave(id, storageKey, speechKeys[id]);
+              }}
+              className="flex items-center gap-2"
+            >
+              <label htmlFor={`speech-key-${id}`} className="w-20 text-xs text-white/80">
+                {name}
+              </label>
+              <input
+                id={`speech-key-${id}`}
+                type="password"
+                value={speechKeys[id]}
+                onChange={(event) => setSpeechKeys((keys) => ({ ...keys, [id]: event.target.value }))}
+                placeholder="API key"
+                autoComplete="off"
+                className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-white/30 font-mono focus:outline-none focus:border-[#5D6658]"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 rounded-xl bg-[#5D6658] hover:bg-[#6e7968] text-white text-xs font-semibold transition-all shadow"
+              >
+                {savedFlags[id] ? "Saved" : "Save"}
+              </button>
+            </form>
+          ))}
         </div>
 
         {/* GitHub */}

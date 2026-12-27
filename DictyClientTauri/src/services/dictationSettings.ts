@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { engineApi } from "./engineApi";
 import { engineModeForProfile, modesStore } from "./modesStore";
+import { speechRoute } from "./textModel";
 import { getStoredProfiles } from "../types/profiles";
 
 export type ActivationStyle = "toggle" | "hold";
@@ -170,6 +171,7 @@ function requestParams(): Params {
     incognito_mode: String(state.incognito),
     author_name: state.authorName.trim(),
     openai_api_key: localStorage.getItem("openaiApiKey") || "",
+    speech_route: speechRoute(),
   };
   if (inputDeviceId !== null) params.device_id = String(inputDeviceId);
   return params;
