@@ -1,5 +1,9 @@
-import git
 import os
+
+# GitPython raises on import when Git is not installed. Dicty has to start without it.
+os.environ.setdefault("GIT_PYTHON_REFRESH", "quiet")
+
+import git  # noqa: E402
 
 class GitService:
     def __init__(self, repo_path: str = "."):
