@@ -102,7 +102,17 @@ def get_torch_wheel_info() -> Dict[str, Any]:
     expected_abi = f"{py_tag}{abi}"
     full_tag = f"{py_tag}-{expected_abi}-"
     arch = platform.machine().lower()
-    target_arch = "arm64" if arch in ("arm64", "aarch64") else "x86_64"
+    is_arm = arch in ("arm64", "aarch64")
+    is_windows = sys.platform == "win32"
+    if is_windows:
+        target_arch = "win_arm64" if is_arm else "win_amd64"
+    else:
+        target_arch = "arm64" if is_arm else "x86_64"
+
+    def is_for_this_platform(fn: str) -> bool:
+        if is_windows:
+            return fn.endswith(f"{target_arch}.whl")
+        return "macosx" in fn and (target_arch in fn or "universal2" in fn)
 
     url = "https://pypi.org/pypi/torch/json"
     req = urllib.request.Request(url, headers={"User-Agent": "Dicty/1.0"})
@@ -114,7 +124,7 @@ def get_torch_wheel_info() -> Dict[str, Any]:
         files = data["releases"][ver]
         for f in files:
             fn = f.get("filename", "")
-            if full_tag in fn and "macosx" in fn and (target_arch in fn or "universal2" in fn):
+            if full_tag in fn and is_for_this_platform(fn):
                 return {
                     "filename": fn,
                     "url": f["url"],
@@ -125,7 +135,7 @@ def get_torch_wheel_info() -> Dict[str, Any]:
     raise RuntimeError(f"No compatible PyTorch wheel found on PyPI for {full_tag}{target_arch}")
 
 def download_and_install_torch_runtime(progress_callback=None) -> bool:
-    """Downloads PyTorch macOS wheel on demand and extracts into Dicty dynamic lib."""
+    """Downloads the PyTorch wheel for this platform on demand and extracts into Dicty dynamic lib."""
     lib_dir = get_dynamic_lib_dir()
     wheel_info = get_torch_wheel_info()
     wheel_url = wheel_info["url"]
