@@ -40,7 +40,6 @@ import {
 } from "../services/soundEffects";
 import {
   ACCENT_PRESETS,
-  isLightTheme,
   useAppAccent,
   useAppTheme,
   type AppTheme,
@@ -156,7 +155,7 @@ const ColorPickerPill: React.FC<{
 };
 
 export const PreferencesView: React.FC = () => {
-  const { theme, setTheme } = useAppTheme();
+  const { theme, setTheme, isLight } = useAppTheme();
   const { accent: activeAccent, setAccent: handleAccentSelect } = useAppAccent();
   const [showInTaskbar, setShowInTaskbar] = useState(getShowInTaskbar);
   const [launchOnStartup, setLaunchOnStartup] = useState(false);
@@ -343,10 +342,21 @@ export const PreferencesView: React.FC = () => {
   const [shareUsage, setShareUsage] = useState<boolean | null>(null);
 
   useEffect(() => {
-    engineApi
-      .getTelemetrySettings()
-      .then((res) => setShareUsage(!!res.share_anonymous_usage))
-      .catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let isShown = true;
+    const load = () =>
+      engineApi
+        .getTelemetrySettings()
+        .then((res) => isShown && setShareUsage(!!res.share_anonymous_usage))
+        .catch(() => {
+          // The engine is still starting.
+          if (isShown) timer = setTimeout(load, 2000);
+        });
+    load();
+    return () => {
+      isShown = false;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   const handleShareUsage = async (share: boolean) => {
@@ -480,9 +490,9 @@ export const PreferencesView: React.FC = () => {
                       ? "ring-2 ring-white ring-offset-2 ring-offset-[var(--ui-page)] scale-110 shadow-lg"
                       : "hover:scale-105 opacity-80 hover:opacity-100"
                   }`}
-                  style={{ backgroundColor: isLightTheme() ? preset.swatchLight : preset.swatchDark }}
+                  style={{ backgroundColor: isLight ? preset.swatchLight : preset.swatchDark }}
                 >
-                  {isSelected && <Check className={`w-3.5 h-3.5 stroke-[3] ${isLightTheme() ? "text-[#FFFFFF]" : "text-black"}`} />}
+                  {isSelected && <Check className={`w-3.5 h-3.5 stroke-[3] ${isLight ? "text-[#FFFFFF]" : "text-black"}`} />}
                 </button>
               );
             })}

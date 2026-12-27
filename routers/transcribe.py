@@ -17,7 +17,7 @@ from services.stores import VocabularyManager, history_manager
 from services.pipeline import _is_cloud_provider
 from services.mode_requests import _resolve_mode_request
 from datetime import datetime
-from services.audio import mix_audio
+from services.audio import decode_to_wav, mix_audio
 from services.state import (
     model_manager,
     recorder,
@@ -233,17 +233,21 @@ async def transcribe_local_file(
     with open(temp_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
-    # Convert uploaded file to 16kHz mono WAV using pydub (handles m4a, mp3, mp4, etc)
+    # Convert uploaded file to 16kHz mono WAV (handles m4a, mp3, mp4, etc)
+    wav_path = os.path.join(INPUT_DIR, f"pro_upload_{uuid.uuid4().hex}.wav")
     try:
-        from pydub import AudioSegment
-        audio = AudioSegment.from_file(temp_path)
-        audio = audio.set_frame_rate(16000).set_channels(1).set_sample_width(2)
-        wav_path = os.path.join(INPUT_DIR, f"pro_upload_{uuid.uuid4().hex}.wav")
-        audio.export(wav_path, format="wav")
+        await asyncio.to_thread(decode_to_wav, temp_path, wav_path)
         os.remove(temp_path)
         temp_path = wav_path
-    except Exception as e:
+    except ImportError:
+        # No PyAV on macOS, where the client converts the file before the upload.
+        pass
+    except ValueError as e:
         print(f"[-] Failed to convert audio to wav: {e}")
+        for path in (temp_path, wav_path):
+            if os.path.exists(path):
+                os.remove(path)
+        return {"status": "error", "message": str(e)}
         
     original_model = None
     try:
@@ -281,6 +285,8 @@ async def transcribe_local_file(
             openrouter_key=creds["openrouter_key"],
             provider=effective_speech_route
         )
+        if not raw_text and TranscribeService.last_error:
+            return {"status": "error", "message": TranscribeService.last_error}
         used_model = getattr(transcriber, "last_model_id", "") or getattr(TranscribeService, "last_model_id", "") or target_model or model_manager.get_active_model()
         used_info = next((m for m in model_manager.get_available_models() if m["id"] == used_model), {}) or {}
         used_name = getattr(transcriber, "last_model_name", "") or getattr(TranscribeService, "last_model_name", "") or used_info.get("name") or used_model

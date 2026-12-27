@@ -525,6 +525,20 @@ class TestUpdateAndApiSuite(unittest.TestCase):
         )
         self.assertEqual(res_tauri_windows.status_code, 200)
 
+        # 6. WebView2 marks the Windows app's requests as cross-site. They must pass...
+        res_webview2 = self.client.get(
+            "/recording/status",
+            headers={"origin": "http://tauri.localhost", "sec-fetch-site": "cross-site"},
+        )
+        self.assertEqual(res_webview2.status_code, 200)
+
+        # ...while the same mark doesn't help an external website.
+        res_external_marked = self.client.get(
+            "/recording/status",
+            headers={"origin": "https://evil-hacker.com", "sec-fetch-site": "cross-site"},
+        )
+        self.assertEqual(res_external_marked.status_code, 403)
+
     def test_history_audio_path_traversal_sandboxing(self):
         """Ensure /history/audio/{id} denies files located outside allowed data directory."""
         from dicty_engine import history_manager
