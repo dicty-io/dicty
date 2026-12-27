@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
-from PyInstaller.utils.hooks import collect_all, collect_data_files
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
 
 # Ensure optional runtime config file exists so PyInstaller packaging does not fail on clean checkouts
 if not os.path.exists('telemetry_config.json'):
@@ -43,6 +43,11 @@ hiddenimports = ['passlib.handlers.bcrypt', 'uvicorn.logging', 'uvicorn.loops', 
 # The speech detection model. Without it every transcription with faster-whisper fails.
 # Only the Windows requirements install faster-whisper; elsewhere this is empty.
 datas += collect_data_files('faster_whisper')
+# Loaded by name when the graphics card is used.
+binaries += collect_dynamic_libs('ctranslate2')
+# How words are pronounced. Without it Piper ends the whole engine at the first word.
+for package in ('piper_tts', 'piper'):  # its new and its old name
+    datas += collect_data_files(package, subdir='espeak-ng-data')
 tmp_ret = collect_all('onnxruntime')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('kokoro_onnx')
