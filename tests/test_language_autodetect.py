@@ -21,7 +21,8 @@ class TestLanguageAutoDetect(unittest.IsolatedAsyncioTestCase):
         if os.path.exists(self.dummy_wav):
             os.remove(self.dummy_wav)
 
-    def test_faster_whisper_model_resolution_autodetect(self):
+    @patch("model_manager.ModelManager._is_hf_cached", return_value=False)
+    def test_faster_whisper_model_resolution_autodetect(self, _cached):
         """When language is 'auto', resolve_faster_whisper_model_name must NEVER return English-only .en models."""
         # For 'base':
         self.assertEqual(resolve_faster_whisper_model_name("base", language="auto"), "base")

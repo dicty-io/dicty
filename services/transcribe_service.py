@@ -157,6 +157,15 @@ def resolve_faster_whisper_model_name(active_model: str = None, language: str = 
         active_model = ModelManager().get_active_model()
     
     active_model_lower = (active_model or "").lower()
+    # Prefer the selected model over a variant of it that would have to be downloaded first.
+    if active_model_lower in ("tiny", "base", "small", "medium") and language == "en":
+        variant = f"{active_model_lower}.en"
+    elif active_model_lower == "base.en":
+        variant = "base"
+    else:
+        variant = ""
+    if variant and ModelManager()._is_hf_cached(active_model_lower) and not ModelManager()._is_hf_cached(variant):
+        return active_model_lower
     if "tiny" in active_model_lower:
         return "tiny.en" if ("en" in active_model_lower or language == "en") else "tiny"
     elif "small" in active_model_lower:
@@ -1374,6 +1383,7 @@ class TranscribeService:
         if not cloud_success:
             # If the requested model was cloud-only, ensure local fallback uses an installed local model
             selected_local_model = None
+            fallback_id, fallback_path = None, None
             if is_cloud_model or not (self.whisper_model_path and os.path.exists(self.whisper_model_path)):
                 fallback_id, fallback_path = local_fallback_model(mm)
                 if fallback_path:
@@ -1423,6 +1433,7 @@ class TranscribeService:
                     print(f"[*] Attempting local whisper.cpp transcription (Language: {language})...")
                     raw_text = await asyncio.to_thread(self.transcribe_whisper_cpp, audio_path, prompt_str, language, translate_to_english=translate_to_english, enable_auto_completion=enable_auto_completion, with_timestamps=with_timestamps)
                     transcription_done = True
+                    selected_local_model = selected_local_model or fallback_id
                 except Exception as cpp_err:
                     print(f"[-] whisper.cpp transcription failed: {cpp_err}")
                     failure = f"The speech engine failed: {cpp_err}"

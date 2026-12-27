@@ -137,6 +137,18 @@ class TestSelectedModelInFasterWhisperFormat(unittest.TestCase):
     def test_windows_falls_back_when_the_selected_model_is_missing(self):
         self.assertEqual(self._model_used("win32", cached=False), "small")
 
+    def test_english_uses_an_installed_model(self):
+        for installed, selected, language, expected in (
+            ({"small"}, "small", "en", "small"),
+            ({"small", "small.en"}, "small", "en", "small.en"),
+            (set(), "small", "en", "small.en"),
+            ({"base"}, "base", "en", "base"),
+            ({"base.en"}, "base.en", "auto", "base.en"),
+            ({"base", "base.en"}, "base.en", "auto", "base"),
+        ):
+            with patch("model_manager.ModelManager._is_hf_cached", side_effect=lambda mid: mid in installed):
+                self.assertEqual(ts.resolve_faster_whisper_model_name(selected, language), expected)
+
     def test_other_systems_are_unchanged(self):
         self.assertEqual(self._model_used("darwin", cached=True), "small")
 
