@@ -22,7 +22,8 @@
         "decorations": true,
         "transparent": false,
         "center": true,
-        "visible": false
+        "visible": false,
+        "dragDropEnabled": false
       },
       {
         "label": "overlay",
