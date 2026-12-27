@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Check, Copy, Terminal } from "lucide-react";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 interface RichMarkdownProps {
   content: string;
@@ -276,6 +277,9 @@ export const RichMarkdownDocumentView: React.FC<RichMarkdownProps> = ({
               return <MarkdownTable key={idx} data={block.data} />;
 
             case "code":
+              if (block.data.language.toLowerCase() === "mermaid") {
+                return <MermaidDiagram key={idx} code={block.data.code} />;
+              }
               return <CodeBlock key={idx} data={block.data} />;
 
             case "paragraph":

@@ -36,11 +36,11 @@ Due to separate development tracks, several UI features, controls, and accessibi
 | **Audio Feedback** | **Sound Feedback Volume Slider** | Dedicated volume slider (0% - 100%) to control feedback chime loudness independently from system volume. | 🔴 **Missing** | 🟢 **Yes** | 🟠 **Windows Only.** Windows has a 0–100% volume slider in [PreferencesView.tsx](file:///c:/projects/Personal/dicty/DictyClientTauri/src/views/PreferencesView.tsx), scaling raw PCM samples in [sound.rs](file:///c:/projects/Personal/dicty/DictyClientTauri/src-tauri/src/sound.rs). macOS plays at fixed default system volume without slider. |
 | **Audio Feedback** | **Custom Feedback Sound Files** | Select custom `.wav` / `.mp3` audio files or choose from bundled presets. | 🟢 Yes | 🟢 Yes | Full parity. macOS bundles `Funk.aiff`, `Pop.aiff`, etc. Windows bundles custom `.wav` chime files with browse/test dialogs. |
 | **Audio Feedback** | **Sound Preview Button** | Test/audition the selected feedback sound directly in Settings before recording. | 🟢 Yes | 🟢 Yes | Both have preview buttons beside the sound picker. |
-| **Audio & Media** | **Auto-Pause Media During Dictation** | Automatically pause playing music/podcasts when dictation begins, and resume when recording ends. | 🟢 **Yes (Exposed)** | 🟡 **Engine only** | 🔵 **macOS Feature Advantage.** macOS links to `MediaRemote.framework` with UI selection ("Pause & Resume", "Always Pause", "Off") in [MainViews.swift](file:///c:/projects/Personal/dicty/DictyClient/Sources/DictyClient/MainViews.swift). Windows backend in [media.rs](file:///c:/projects/Personal/dicty/DictyClientTauri/src-tauri/src/media.rs) supports GSMTC (`VK_MEDIA_PLAY_PAUSE`), but the setting toggle is not yet exposed in Windows Tauri UI. |
+| **Audio & Media** | **Auto-Pause Media During Dictation** | Automatically pause playing music/podcasts when dictation begins, and resume when recording ends. | 🟢 **Yes (Exposed)** | 🟢 Yes | Both pause, lower or mute other sound while recording and can resume it. macOS uses `MediaRemote.framework`, Windows uses GSMTC in `media.rs` with the choice in `DictationPlaybackSettings.tsx`. |
 | **Audio Recording** | **Live Recording Overlay (HUD)** | Non-activating floating transparent overlay showing live microphone volume meter and real-time transcription streaming. | 🟢 Yes (`NSPanel`) | 🟢 Yes (Transparent Webview) | 🟡 macOS uses a native AppKit floating panel (`RecordingOverlay.swift`) with live UDP volume packets (port 55555). Windows uses a frameless transparent Tauri window ([RecordingOverlayHUD.tsx](file:///c:/projects/Personal/dicty/DictyClientTauri/src/views/RecordingOverlayHUD.tsx)) with draggable handle, pin/minimize, and WebSocket partial stream. |
-| **Voice / Speech** | **Text-to-Voice (TTS) Settings View** | Dedicated screen for Text-to-Speech configuration: voice selector, speech speed, pitch, sentence pause, voice audition text box. | 🟢 **Yes** | 🔴 **Missing** | 🔵 **macOS Only.** Dedicated `TextToVoiceSettingsView.swift` supporting Kokoro ONNX and Silero models with interactive audition player. Windows Tauri UI lacks this tab in `Navigation.tsx`. |
-| **Voice / Speech** | **Floating Audio Player HUD** | Floating miniature audio player for listening to transcribed summaries or TTS output with scrubber and playback controls. | 🟢 **Yes** | 🔴 **Missing** | 🔵 **macOS Only.** [FloatingAudioHUD.swift](file:///c:/projects/Personal/dicty/DictyClient/Sources/DictyClient/FloatingAudioHUD.swift) provides an always-on-top AppKit pill with waveform, play/pause, rewind, speed selector (0.75x–2.0x), and progress bar. |
-| **Voice / Speech** | **Global Text-to-Voice Hotkey** | Press hotkey over highlighted text in any application to read aloud via neural voice synthesis. | 🟢 **Yes** | 🔴 **Missing** | 🔵 **macOS Only.** macOS registers global shortcut for TTS read-aloud via Accessibility selection reading. |
+| **Voice / Speech** | **Text-to-Voice (TTS) Settings View** | Dedicated screen for Text-to-Speech configuration: voice selector, speech speed, pitch, sentence pause, voice audition text box. | 🟢 **Yes** | 🟢 **Yes** | Full parity: `TextToVoiceSettingsView.swift` and `TextToVoiceView.tsx` (voices, speed, pauses, audition, voice downloads). |
+| **Voice / Speech** | **Floating Audio Player HUD** | Floating miniature audio player for listening to transcribed summaries or TTS output with scrubber and playback controls. | 🟢 **Yes** | 🟢 **Yes** | Full parity: `FloatingAudioHUD.swift` and the `player` window with `ReadAloudPlayer.tsx`. |
+| **Voice / Speech** | **Global Text-to-Voice Hotkey** | Press hotkey over highlighted text in any application to read aloud via neural voice synthesis. | 🟢 **Yes** | 🟢 **Yes** | Both read the selected text aloud in any app. Windows reads the selection through UI Automation, then a copy that restores the clipboard (`read_aloud.rs`, `paste.rs`). |
 | **Meeting Records** | **Meeting Audio File Playback** | Built-in waveform/audio scrubber to replay recorded meeting audio directly in history. | 🟢 Yes | 🟢 Yes | Full parity. Plays local recorded WAV files with timeline scrubbing and playback speed controls. |
 | **Meeting Records** | **Speaker Diarization Timeline** | Visual breakdown of speaker turns (e.g. Speaker 0, Speaker 1) with color-coded badges and timestamps. | 🟢 Yes | 🟢 Yes | Full parity across both clients. |
 | **Meeting Records** | **Generate / Regenerate Summary** | Button on meeting card to trigger LLM summary generation with structured bullets, decisions, and action items. | 🟢 Yes | 🟢 Yes | Full parity. Re-summarize action with loading spinners and error handling implemented on both platforms. |
@@ -52,7 +52,7 @@ Due to separate development tracks, several UI features, controls, and accessibi
 | **Modes & Profiles** | **Custom Dictation Modes** | Create, edit, and delete modes (e.g., "Casual", "Email", "Code", "Meeting", "Custom Prompt") with custom system instructions and temperatures. | 🟢 Yes | 🟢 Yes | Full parity. Syncs with backend `/modes` endpoints. |
 | **Modes & Profiles** | **Quick Mode Switcher HUD** | Dedicated hotkey opens a fast switcher HUD overlay to toggle between modes without opening full preferences. | 🟢 Yes (`ModeSwitcherHUD.swift`) | 🟢 Yes (`ModeSwitcherHUDView.tsx`) | Full parity. Both platforms open a centered non-activating HUD overlay with keyboard navigation. |
 | **Knowledge Base** | **Knowledge Base Items Management** | Manage custom terms, personal vocabulary, acronyms, and phonetic hints for higher transcription accuracy. | 🟢 Yes | 🟢 Yes | Full parity. Add, edit, delete, and import custom dictionary terms. |
-| **Knowledge Base** | **Mermaid Diagram Lightbox** | Clickable Mermaid diagrams in knowledge updates with zoom, pan, and SVG export. | 🟢 **Yes** | 🟡 **Basic Code Only** | 🔵 **macOS Feature Advantage.** macOS uses a custom `WKWebView` interactive lightbox modal with pinch-to-zoom and pan. Windows Tauri renders static Markdown/code blocks without interactive pan/zoom modal. |
+| **Knowledge Base** | **Mermaid Diagram Lightbox** | Clickable Mermaid diagrams in knowledge updates with zoom, pan, and SVG export. | 🟢 **Yes** | 🟢 **Yes** | macOS uses `WKWebView`; Windows draws diagrams in documents with zoom, pan and SVG export (`MermaidDiagram.tsx`). |
 | **Shortcuts & Input** | **Global Push-to-Talk / Toggle Hotkey** | Global shortcut to start/stop dictation or push-to-talk from any active application. | 🟢 Yes | 🟢 Yes | macOS uses `CGEventTap` / `Carbon` hotkeys; Windows uses `RegisterHotKey` / low-level Windows keyboard hooks in Rust (`hotkey.rs`). |
 | **Shortcuts & Input** | **Direct Typing vs Clipboard Paste** | Option to type text character-by-character into target app or copy to clipboard and paste (`Ctrl+V` / `Cmd+V`). | 🟢 Yes | 🟢 Yes | macOS uses `AXUIElement` / `CGEventKeyboard`; Windows uses Win32 `SendInput` keyboard events with fallback to clipboard. |
 | **Help & Onboarding** | **In-App Contextual Help Modal (`(?)`) & Onboarding Replay** | Dedicated contextual help button on every screen explaining features, hotkeys, and troubleshooting tips, plus onboarding replay. | 🟢 **Yes** | 🟢 **Yes** | 🟢 **Full Parity.** Both platforms feature searchable, 10-topic guides accessible via header `(?)` icons (`FeatureHelpView.swift` vs `FeatureHelpModal.tsx`), with onboarding replay in Preferences and tray/menu bar. |
@@ -83,9 +83,9 @@ Due to separate development tracks, several UI features, controls, and accessibi
 * **macOS (Implemented):**
   - Location: `TextToVoiceSettingsView.swift` & `FloatingAudioHUD.swift`.
   - Feature: Full tab for selecting local neural voices (Kokoro ONNX, Silero), tweaking speed/pitch/pause lengths, auditioning speech samples, and activating a global hotkey that reads selected text aloud in any app. Includes an interactive floating audio player pill.
-* **Windows (Gap):**
-  - Location: Backend engine has all endpoints ready (`/tts/generate`, `/tts/voices`), but [Navigation.tsx](file:///c:/projects/Personal/dicty/DictyClientTauri/src/components/Navigation.tsx) does not include a `TextToVoiceView`, nor does Tauri have an equivalent `FloatingAudioHUDView`.
-  - **Action Required for Parity:** Port `TextToVoiceSettingsView` into React/TS in `DictyClientTauri/src/views/TextToVoiceView.tsx` and register a secondary Tauri window for the floating audio scrubber HUD.
+* **Windows (Implemented):**
+  - Location: `TextToVoiceView.tsx`, `ReadAloudPlayer.tsx`, `read_aloud.rs`.
+  - Feature: The same tab, a shortcut that reads the selected text aloud, and a floating player.
 
 ---
 
@@ -93,10 +93,9 @@ Due to separate development tracks, several UI features, controls, and accessibi
 * **macOS (Implemented):**
   - Location: [MediaPlaybackManager.swift](file:///c:/projects/Personal/dicty/DictyClient/Sources/DictyClient/MediaPlaybackManager.swift) and [MainViews.swift](file:///c:/projects/Personal/dicty/DictyClient/Sources/DictyClient/MainViews.swift).
   - Feature: Integrates directly with macOS `MediaRemote.framework` (`MRMediaRemoteSendCommand`) to smoothly pause Spotify, Apple Music, or YouTube when recording starts, and resume when finished. Option is exposed in Settings.
-* **Windows (Partial):**
-  - Location: [media.rs](file:///c:/projects/Personal/dicty/DictyClientTauri/src-tauri/src/media.rs).
-  - Discrepancy: Rust code supports Windows GSMTC (`GlobalSystemMediaTransportControlsSessionManager`) and `VK_MEDIA_PLAY_PAUSE` keystroke emulation. However, the user preference toggle is **not exposed** in [PreferencesView.tsx](file:///c:/projects/Personal/dicty/DictyClientTauri/src/views/PreferencesView.tsx).
-  - **Action Required for Parity:** Add an "Auto-pause media during recording" toggle in `PreferencesView.tsx` that links to the Tauri `pause_media` / `resume_media` command invocations.
+* **Windows (Implemented):**
+  - Location: `media.rs`, `DictationPlaybackSettings.tsx`.
+  - Feature: Pauses, lowers or mutes other sound through GSMTC and the output volume, and resumes it. The choice is in Preferences.
 
 ---
 
@@ -114,10 +113,9 @@ Due to separate development tracks, several UI features, controls, and accessibi
 * **macOS (Implemented):**
   - Location: `KnowledgeBaseView.swift`.
   - Feature: Interactive diagram viewer using `WKWebView` with pinch-to-zoom, pan gesture, and SVG export.
-* **Windows (Partial):**
-  - Location: `RichMarkdownDocumentView.tsx`.
-  - Discrepancy: Renders diagrams as static SVG/code blocks; lacks zoom/pan canvas modal.
-  - **Action Required for Parity:** Integrate an SVG pan/zoom library (e.g. `react-svg-pan-zoom` or `panzoom`) in the Windows Markdown renderer modal.
+* **Windows (Implemented):**
+  - Location: `MermaidDiagram.tsx`.
+  - Feature: Draws diagrams in documents. A click opens them large, with zoom, pan and SVG export.
 
 ---
 
@@ -137,12 +135,5 @@ Due to separate development tracks, several UI features, controls, and accessibi
 
 ## 5. Recommended Parity Roadmap
 
-1. **Short Term (High User Value):**
-   - **macOS:** Add the sound feedback volume slider (0% to 100%) to `Appearance.swift` and `AudioFeedbackManager.swift`.
-   - **Windows:** Expose the Media Playback Auto-Pause toggle in `PreferencesView.tsx` and wire it to `media.rs`.
-2. **Medium Term:**
-   - **Windows:** Port `TextToVoiceView.tsx` into Windows Tauri, allowing Windows users to utilize the backend Kokoro and Silero TTS engine.
-   - **Windows:** Create a lightweight floating mini-HUD in Tauri for audio playback and scrubbing.
-3. **Long Term:**
-   - **macOS:** ~~Add the universal `FeatureHelpModal` sheet for quick feature discovery.~~ (✅ **Completed: FeatureHelpView & Onboarding Replay**)
-   - **Windows:** Add interactive Pan/Zoom lightbox for Mermaid diagrams.
+1. **macOS:** Add the sound feedback volume slider (0% to 100%) to `Appearance.swift` and `AudioFeedbackManager.swift`.
+2. **Windows:** Group the English-only and multilingual variants of a speech model into one row, with the macOS switch "Show all model variants". Windows always lists them all.
