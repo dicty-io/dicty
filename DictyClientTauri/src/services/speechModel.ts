@@ -30,7 +30,6 @@ export async function activateSpeechModel(modelId: string, modelName: string): P
       model_name: modelName,
       reason: res.cloud_unavailable,
       provider: OWN_KEY_PROVIDERS.includes(provider) ? provider : "",
-      local_model: "small",
       always: true,
     };
     await emit("dicty:cloud-fallback", fallback);
