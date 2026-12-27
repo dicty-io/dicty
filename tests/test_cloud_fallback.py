@@ -124,6 +124,7 @@ class TestSelectedModelInFasterWhisperFormat(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix=".bin") as fake_model, \
              tempfile.NamedTemporaryFile(suffix=".wav") as fake_wav, \
              patch.object(ts.sys, "platform", platform), \
+             patch("importlib.util.find_spec", return_value=object()), \
              patch("model_manager.ModelManager._is_hf_cached", return_value=cached), \
              patch("model_manager.ModelManager.get_model_file_path",
                    side_effect=lambda mid: fake_model.name if mid == "small" else None), \
