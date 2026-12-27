@@ -61,6 +61,14 @@ if sys.platform == 'win32':
         licenses = os.path.join(folder, '..', '..', 'nvidia_cublas_cu12-*.dist-info', 'licenses', '*')
         datas += [(path, 'nvidia/cublas') for path in glob.glob(licenses)]
     # PyInstaller only warns about missing files, and the engine then fails on the user's PC.
+    sys.path.insert(0, os.path.join(SPECPATH, 'scripts', 'windows'))
+    from packed_programs import missing_libraries
+    for program, _ in whisper_datas:
+        if not os.path.isfile(program):
+            raise SystemExit(f"[-] Not found: {program}. Run scripts\\windows\\compile_whisper.bat first.")
+        needed = missing_libraries(program)
+        if needed:
+            raise SystemExit(f"[-] {program} needs {', '.join(needed)}, which not every PC has. Build it with scripts\\windows\\compile_whisper.bat.")
     packed = {os.path.basename(entry[0]) for entry in datas + binaries}
     missing = {'silero_vad_v6.onnx', 'phontab', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudnn64_9.dll'} - packed
     if missing:

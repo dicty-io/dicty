@@ -184,7 +184,7 @@ from routers import (
     updates as updates_router,
 )
 from services import whisper_server
-from services.lifecycle import free_port, _install_process_lifecycle_guards
+from services.lifecycle import free_port, silence_error_boxes, _install_process_lifecycle_guards
 from services.whisper_server import start_whisper_server, stop_whisper_server
 
 # Registration order matches the original single-file engine. FastAPI matches
@@ -277,6 +277,7 @@ def shutdown_event():
 
 if __name__ == "__main__":
     try:
+        silence_error_boxes()
         free_port(8075)
         # Previous engines killed with SIGKILL (e.g. by free_port above) leave their whisper-server behind
         local_whisper.kill_all_orphans()
