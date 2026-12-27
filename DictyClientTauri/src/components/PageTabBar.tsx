@@ -45,14 +45,14 @@ export function PageTabBar<T extends string = string>({
             }}
             className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all ${
               isSelected
-                ? "text-white shadow-sm font-semibold"
+                ? "on-accent text-white shadow-sm font-semibold"
                 : "text-white/60 hover:text-white hover:bg-white/[0.04]"
             }`}
           >
             {Icon && (
               <Icon
                 style={{
-                  color: isSelected ? "#ffffff" : accentInfo.swatchDark,
+                  color: isSelected ? "#ffffff" : "var(--app-accent)",
                 }}
                 className="w-3.5 h-3.5 transition-colors"
               />

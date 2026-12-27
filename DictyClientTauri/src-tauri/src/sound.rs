@@ -320,6 +320,29 @@ pub fn save_sound_config(config: SoundConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Keeps a cue that the webview prepared, so the native layer can play it. The
+/// body is a PCM WAV file and the "cue" header says which one it is.
+#[tauri::command]
+pub async fn save_cue_sound(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let name = match request.headers().get("cue").and_then(|cue| cue.to_str().ok()) {
+        Some("start") => "start-cue.wav",
+        Some("stop") => "stop-cue.wav",
+        _ => return Err("Unknown sound cue.".to_string()),
+    };
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("The sound data is missing.".to_string());
+    };
+    if scale_wav_volume(bytes, 100).is_none() {
+        return Err("The sound is not a PCM WAV file.".to_string());
+    }
+
+    let path = get_config_file_path().with_file_name(name);
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub fn load_sound_config() -> SoundConfig {
     get_sound_config()

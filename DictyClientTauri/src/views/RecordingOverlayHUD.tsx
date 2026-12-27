@@ -20,6 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { engineWebSocket } from "../services/engineClient";
 import { engineApi } from "../services/engineApi";
+import { getModeColor, getShowModeIndicator } from "../services/overlayAppearance";
 import { type ProfileItem, getStoredProfiles } from "../types/profiles";
 
 type DictyMode = "dictation" | "librarian" | "meeting" | "focused_meeting";
@@ -42,7 +43,8 @@ export const RecordingOverlayHUD: React.FC = () => {
   const [partialText, setPartialText] = useState("");
   const [isMini, setIsMini] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
-  const [volumePulse, setVolumePulse] = useState(0.6);
+  const [volumePulse, setVolumePulse] = useState(0);
+  const [showModeIndicator, setShowModeIndicator] = useState(getShowModeIndicator);
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [escapeProgress, setEscapeProgress] = useState(0);
   const [isTogglingMute, setIsTogglingMute] = useState(false);
@@ -248,6 +250,7 @@ export const RecordingOverlayHUD: React.FC = () => {
             setIsMicMuted(false);
             setElapsed(0);
             setProfiles(getStoredProfiles());
+            setShowModeIndicator(getShowModeIndicator());
           }
         } else if (!payload.is_recording && wasRecordingRef.current) {
           wasRecordingRef.current = false;
@@ -358,15 +361,25 @@ export const RecordingOverlayHUD: React.FC = () => {
     };
   }, []);
 
-  // 4. Audio volume equalizer simulation (only pulses when active & not paused)
+  // 4. The equalizer follows the microphone level that the engine measures
   useEffect(() => {
     if (!isRecording || isPaused || isProcessing) return;
 
-    const interval = setInterval(() => {
-      setVolumePulse(0.3 + Math.random() * 0.7);
-    }, 110);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    listen<number>("dicty:volume", (event) => {
+      // Speech is far below full scale, so quiet levels are lifted.
+      setVolumePulse(Math.min(1, Math.sqrt(event.payload * 1.5)));
+    }).then((fn) => {
+      if (stopped) fn();
+      else unlisten = fn;
+    });
 
-    return () => clearInterval(interval);
+    return () => {
+      stopped = true;
+      if (unlisten) unlisten();
+      setVolumePulse(0);
+    };
   }, [isRecording, isPaused, isProcessing]);
 
   // 5. Elapsed timer (freezes when paused)
@@ -591,28 +604,10 @@ export const RecordingOverlayHUD: React.FC = () => {
     return `${m}:${s < 10 ? "0" : ""}${s}`;
   };
 
-  const getProfileMeta = (profileId: string, mode: DictyMode, name: string) => {
-    const firstChar = name?.trim() ? name.trim().charAt(0).toUpperCase() : "D";
-    switch (profileId) {
-      case "prof_1":
-        return { letter: "D", color: "#10B981" };
-      case "prof_2":
-        return { letter: "C", color: "#3B82F6" };
-      case "prof_3":
-        return { letter: "L", color: "#6366F1" };
-      case "prof_4":
-        return { letter: "M", color: "#F59E0B" };
-      case "prof_5":
-        return { letter: "B", color: "#A855F7" };
-      default:
-        if (mode === "librarian") return { letter: firstChar || "L", color: "#6366F1" };
-        if (mode === "meeting") return { letter: firstChar || "M", color: "#F59E0B" };
-        if (mode === "focused_meeting") return { letter: firstChar || "F", color: "#EF4444" };
-        return { letter: firstChar || "D", color: "#10B981" };
-    }
+  const profileMeta = {
+    letter: activeProfileName?.trim().charAt(0).toUpperCase() || "D",
+    color: getModeColor(activeMode),
   };
-
-  const profileMeta = getProfileMeta(activeProfileId, activeMode, activeProfileName);
 
   // -------------------------------------------------------------
   // MINI PILL MODE (Compact ~180px x 48px)
@@ -698,15 +693,17 @@ export const RecordingOverlayHUD: React.FC = () => {
             /* Non-Hover View: Glowing Indicator + Equalizer / Paused */
             <div data-tauri-drag-region onMouseDown={handleDragMouseDown} className="flex items-center gap-2 cursor-grab active:cursor-grabbing">
               {/* Mode Circle - clickable to switch */}
-              <button
-                type="button"
-                onClick={handleSwitchMode}
-                title={`Mode: ${activeProfileName} (${modeKey})`}
-                className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold text-white shadow flex-shrink-0 hover:scale-110 transition-transform cursor-pointer"
-                style={{ backgroundColor: profileMeta.color }}
-              >
-                {profileMeta.letter}
-              </button>
+              {showModeIndicator && (
+                <button
+                  type="button"
+                  onClick={handleSwitchMode}
+                  title={`Mode: ${activeProfileName} (${modeKey})`}
+                  className="w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-bold text-white shadow flex-shrink-0 hover:scale-110 transition-transform cursor-pointer"
+                  style={{ backgroundColor: profileMeta.color }}
+                >
+                  {profileMeta.letter}
+                </button>
+              )}
 
               {escapeProgress > 0 ? (
                 <span className="text-[10px] font-medium text-red-200 whitespace-nowrap">Hold Esc to cancel</span>
@@ -792,15 +789,17 @@ export const RecordingOverlayHUD: React.FC = () => {
         <div data-tauri-drag-region onMouseDown={handleDragMouseDown} className="flex items-center justify-between h-6 flex-shrink-0">
           <div data-tauri-drag-region className="flex items-center gap-1.5">
             <GripVertical className="w-3.5 h-3.5 text-white/30 -ml-1 cursor-grab flex-shrink-0" />
-            <button
-              type="button"
-              onClick={handleSwitchMode}
-              title={`Mode: ${activeProfileName} (Click or ${modeKey} to switch)`}
-              className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-sm flex-shrink-0 hover:scale-110 transition-transform cursor-pointer"
-              style={{ backgroundColor: profileMeta.color }}
-            >
-              {profileMeta.letter}
-            </button>
+            {showModeIndicator && (
+              <button
+                type="button"
+                onClick={handleSwitchMode}
+                title={`Mode: ${activeProfileName} (Click or ${modeKey} to switch)`}
+                className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-white shadow-sm flex-shrink-0 hover:scale-110 transition-transform cursor-pointer"
+                style={{ backgroundColor: profileMeta.color }}
+              >
+                {profileMeta.letter}
+              </button>
+            )}
 
             {/* If paused, show prominent amber status chip */}
             {isPaused && (
@@ -946,13 +945,11 @@ export const RecordingOverlayHUD: React.FC = () => {
                 <>
                   <Play className="w-3 h-3 fill-amber-300 text-amber-300 flex-shrink-0" />
                   <span>Resume</span>
-                  <span className="text-[9px] opacity-85 ml-0.5 bg-black/40 px-1.5 py-0.5 rounded font-mono font-medium">{pauseKey}</span>
                 </>
               ) : (
                 <>
                   <Pause className="w-3 h-3 fill-white text-white flex-shrink-0" />
                   <span>Pause</span>
-                  <span className="text-[9px] opacity-85 ml-0.5 bg-black/40 px-1.5 py-0.5 rounded font-mono font-medium">{pauseKey}</span>
                 </>
               )}
             </button>
@@ -975,7 +972,7 @@ export const RecordingOverlayHUD: React.FC = () => {
                 ) : (
                   <Mic className="w-3 h-3 text-white flex-shrink-0" />
                 )}
-                <span>{isMicMuted ? "Unmute Mic" : "Mute Mic"}</span>
+                <span>{isMicMuted ? "Unmute" : "Mute"}</span>
               </button>
             )}
 
@@ -984,12 +981,11 @@ export const RecordingOverlayHUD: React.FC = () => {
               type="button"
               onClick={handleCancelRecording}
               disabled={isProcessing}
-              title="Cancel Recording (Esc)"
+              title="Cancel Recording (hold Esc)"
               className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium text-white/60 hover:text-white/90 hover:bg-white/10 transition-all whitespace-nowrap"
             >
               <X className="w-3 h-3 flex-shrink-0" />
               <span>Cancel</span>
-              <span className="text-[9px] opacity-60 ml-0.5 bg-black/30 px-1.5 py-0.5 rounded font-mono font-medium">Esc</span>
             </button>
           </div>
 

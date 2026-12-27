@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod dictation_settings;
 mod engine;
 mod engine_auth;
@@ -254,10 +255,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(main_window) = app.get_webview_window("main") {
-                let _ = main_window.show();
-                let _ = main_window.unminimize();
-                let _ = main_window.set_focus();
+            if !desktop::is_autostart(args.iter().cloned()) {
+                desktop::show_main_window(app);
             }
 
             use tauri::Emitter;
@@ -305,20 +304,27 @@ fn main() {
             let state = app.state::<EngineState>();
             ensure_engine_running(handle, &state);
 
-            // 4. Ensure main window is visible and intercept close request to hide to tray
+            // 4. Ensure main window is visible and intercept close request to hide to tray.
+            // Started together with Windows, Dicty waits in the tray instead.
+            if !desktop::is_autostart(std::env::args()) {
+                desktop::show_main_window(handle);
+            }
             if let Some(main_window) = app.get_webview_window("main") {
-                let _ = main_window.show();
-                let _ = main_window.unminimize();
-                let _ = main_window.set_focus();
-
                 let main_window_clone = main_window.clone();
-                main_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                main_window.on_window_event(move |event| match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         let _ = main_window_clone.hide();
                     }
+                    tauri::WindowEvent::Resized(_) => {
+                        desktop::hide_if_minimized_without_taskbar(&main_window_clone);
+                    }
+                    _ => {}
                 });
             }
+
+            // 5. Show the real voice level in the recording overlay
+            desktop::start_volume_listener(handle.clone());
 
             let handle_clone = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -350,7 +356,13 @@ fn main() {
             hotkey::toggle_dictation,
             hotkey::toggle_pause,
             hotkey::cancel_dictation,
-            hotkey::set_overlay_mode,
+            desktop::set_overlay_mode,
+            desktop::set_overlay_placement,
+            desktop::set_show_in_taskbar,
+            desktop::set_app_theme,
+            desktop::get_launch_on_startup,
+            desktop::set_launch_on_startup,
+            tray::update_tray_menu,
             hotkey::start_drag_overlay,
             hotkey::move_overlay_by,
             hotkey::switch_mode,
@@ -373,6 +385,7 @@ fn main() {
             sound::play_system_sound,
             sound::get_available_system_sounds,
             sound::save_sound_config,
+            sound::save_cue_sound,
             sound::load_sound_config,
             sound::play_dictation_sound,
             git::git_fetch_repositories,

@@ -173,13 +173,13 @@ export const Navigation: React.FC<NavigationProps> = ({
                       backgroundColor: active ? accentInfo.activeHex : undefined,
                     }}
                     className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all ${active
-                        ? "text-white shadow-sm"
+                        ? "on-accent text-white shadow-sm"
                         : "text-white/70 hover:text-white hover:bg-white/5"
                       }`}
                   >
                     <Icon
                       style={{
-                        color: active ? "#ffffff" : accentInfo.swatchDark,
+                        color: active ? "#ffffff" : "var(--app-accent)",
                       }}
                       className="w-3.5 h-3.5 transition-colors"
                     />
@@ -215,13 +215,13 @@ export const Navigation: React.FC<NavigationProps> = ({
             backgroundColor: isSettingsActive ? accentInfo.activeHex : undefined,
           }}
           className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all relative ${isSettingsActive
-              ? "text-white shadow-sm"
+              ? "on-accent text-white shadow-sm"
               : "text-white/70 hover:text-white hover:bg-white/5"
             }`}
         >
           <Settings
             style={{
-              color: isSettingsActive ? "#ffffff" : accentInfo.swatchDark,
+              color: isSettingsActive ? "#ffffff" : "var(--app-accent)",
             }}
             className="w-3.5 h-3.5 transition-colors"
           />
@@ -243,13 +243,13 @@ export const Navigation: React.FC<NavigationProps> = ({
             backgroundColor: isHelpActive ? accentInfo.activeHex : undefined,
           }}
           className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all ${isHelpActive
-              ? "text-white shadow-sm"
+              ? "on-accent text-white shadow-sm"
               : "text-white/70 hover:text-white hover:bg-white/5"
             }`}
         >
           <CircleHelp
             style={{
-              color: isHelpActive ? "#ffffff" : accentInfo.swatchDark,
+              color: isHelpActive ? "#ffffff" : "var(--app-accent)",
             }}
             className="w-3.5 h-3.5 transition-colors"
           />

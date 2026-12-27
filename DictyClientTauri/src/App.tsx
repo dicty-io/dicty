@@ -22,6 +22,9 @@ import { OnboardingModal } from "./components/OnboardingModal";
 import { engineApi } from "./services/engineApi";
 import { engineFetch } from "./services/engineClient";
 import { startDictationSettingsSync } from "./services/dictationSettings";
+import { startDesktopSettingsSync } from "./services/desktopSettings";
+import { startTrayMenuSync } from "./services/trayMenu";
+import { startAppThemeSync } from "./services/themeService";
 import { syncStoredSoundConfig } from "./services/soundEffects";
 import { useArchitectureTask } from "./services/architectureTaskService";
 
@@ -143,7 +146,13 @@ export default function App() {
   // The overlay and mode switcher windows load this app too, but must not send them.
   useEffect(() => {
     if (currentWindowLabel !== "main") return;
-    return startDictationSettingsSync();
+    const stops = [
+      startDictationSettingsSync(),
+      startDesktopSettingsSync(),
+      startTrayMenuSync(),
+      startAppThemeSync(),
+    ];
+    return () => stops.forEach((stop) => stop());
   }, []);
 
   // Synchronize stored sound preferences to native Rust audio engine on startup

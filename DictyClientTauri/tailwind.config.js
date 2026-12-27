@@ -8,6 +8,8 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Text, borders and tints. Dark on the light theme, see index.css.
+        white: "rgb(var(--ui-ink) / <alpha-value>)",
         sageGreen: {
           DEFAULT: "var(--app-accent-active, #5D6658)",
           light: "var(--app-accent, #87B996)",

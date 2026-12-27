@@ -243,6 +243,7 @@ export const engineApi = {
 
   async clearHistory() {
     const res = await engineFetch(`/history/clear`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`Clearing the history failed with HTTP ${res.status}`);
     return res.json();
   },
 
@@ -262,6 +263,22 @@ export const engineApi = {
         scrub_audio_immediately: scrubAudioImmediately,
       }),
     });
+    return res.json();
+  },
+
+  async getTelemetrySettings(): Promise<{ share_anonymous_usage: boolean }> {
+    const res = await engineFetch(`/telemetry/settings`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async setTelemetrySettings(share: boolean): Promise<{ share_anonymous_usage: boolean }> {
+    const res = await engineFetch(`/telemetry/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ share_anonymous_usage: share }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
 
