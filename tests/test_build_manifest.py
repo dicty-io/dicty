@@ -117,6 +117,15 @@ class TestBuildManifestCompleteness(unittest.TestCase):
                 + "\n\nAdd them with --hidden-import=\"<module>\" in both files."
             )
 
+    def test_spec_collects_files_that_libraries_open_by_path(self):
+        """PyInstaller doesn't find these itself, and the engine fails without them."""
+        with open(os.path.join(PROJECT_ROOT, "dicty_engine.spec"), encoding="utf-8") as fh:
+            spec = fh.read()
+        self.assertIn("collect_data_files('faster_whisper')", spec)
+        self.assertIn("'piper_tts'", spec)
+        self.assertIn("subdir='espeak-ng-data'", spec)
+        self.assertIn("'nvidia/cublas/bin'", spec)
+
     def test_spec_file_exists(self):
         self.assertTrue(os.path.exists(os.path.join(PROJECT_ROOT, "dicty_engine.spec")))
 

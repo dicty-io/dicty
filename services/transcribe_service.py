@@ -19,6 +19,23 @@ os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "0"
 
 _whisper_model_cache = {}
 _faster_whisper_cache = {}
+# One model is loaded at a time, so nobody uses the graphics card before its check run.
+_faster_whisper_lock = threading.RLock()
+# Set when the graphics card failed. The CPU is used until the engine starts again.
+_cuda_failed = False
+# Models that failed on the card. Using or freeing one can hang, so they are only kept.
+_abandoned_models = []
+
+def is_nvidia_gpu_available() -> bool:
+    """
+    Checks if an NVIDIA GPU is physically present on the Windows machine.
+    """
+    import sys
+    if sys.platform == "win32":
+        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        if os.path.isfile(os.path.join(system32, "nvcuda.dll")):
+            return True
+    return False
 
 def setup_nvidia_cuda_dlls():
     """
@@ -26,7 +43,8 @@ def setup_nvidia_cuda_dlls():
     (nvidia-cublas-cu12) or local environment are discoverable and loaded.
     """
     import sys
-    if sys.platform != "win32":
+    # Loaded, the libraries take about 150 MB of memory, so only with a card.
+    if sys.platform != "win32" or not is_nvidia_gpu_available():
         return
         
     candidate_roots = []
@@ -78,24 +96,36 @@ def setup_nvidia_cuda_dlls():
 # Initialize CUDA DLL paths immediately on module import
 setup_nvidia_cuda_dlls()
 
-def is_nvidia_gpu_available() -> bool:
+def is_cublas_available() -> bool:
     """
-    Checks if an NVIDIA GPU is physically present on the Windows machine.
+    Checks if faster-whisper's CUDA library can be loaded. A development setup may lack it.
+    Without it a model still loads on CUDA, but transcribing with it fails or hangs.
     """
     import sys
-    if sys.platform == "win32":
-        system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
-        if os.path.isfile(os.path.join(system32, "nvcuda.dll")):
-            return True
-    return False
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    try:
+        # winmode=0 also searches PATH, as CTranslate2 does.
+        ctypes.WinDLL("cublas64_12.dll", winmode=0)
+        return True
+    except OSError:
+        return False
 
 def get_whisper_device_and_compute_type():
     """
     Detects if NVIDIA CUDA is usable for faster-whisper.
-    Enforces CUDA on Windows when a physical NVIDIA GPU is available.
+    Enforces CUDA on Windows when a physical NVIDIA GPU and cuBLAS are available.
     Returns (device, compute_type).
     """
+    if _cuda_failed:
+        return "cpu", "int8"
+    if sys.platform == "win32" and not is_nvidia_gpu_available():
+        return "cpu", "int8"
     setup_nvidia_cuda_dlls()
+    if not is_cublas_available():
+        print("[*] The NVIDIA cuBLAS library is missing. Using the CPU for faster-whisper.")
+        return "cpu", "int8"
     has_physical_gpu = is_nvidia_gpu_available()
     
     try:
@@ -158,54 +188,77 @@ def resolve_faster_whisper_model_name(active_model: str = None, language: str = 
     else:
         return "base.en" if language == "en" else "base"
 
+def _check_run(model):
+    """Transcribes 0.1 s of silence. This starts CUDA, or shows that it doesn't work."""
+    import numpy as np
+    list(model.transcribe(np.zeros(1600, dtype=np.float32), beam_size=1, language="en")[0])
+
+def _load_on_cpu(model_size: str):
+    from faster_whisper import WhisperModel
+    model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=min(8, os.cpu_count() or 4))
+    _faster_whisper_cache[model_size] = model
+    print(f"[+] Loaded faster-whisper model '{model_size}' on CPU (int8).")
+    return model
+
+def _leave_cuda(model_size: str, error: Exception, model=None):
+    """After an error on the graphics card: returns the model on the CPU, and stays there."""
+    global _cuda_failed
+    print(f"[!] The graphics card failed ({error}). Using the CPU until Dicty is restarted.")
+    with _faster_whisper_lock:
+        if model is not None:
+            _abandoned_models.append(model)
+        if not _cuda_failed:
+            _cuda_failed = True
+            _abandoned_models.extend(_faster_whisper_cache.values())
+            _faster_whisper_cache.clear()
+        return _faster_whisper_cache.get(model_size) or _load_on_cpu(model_size)
+
+def load_faster_whisper(model_size: str):
+    """Returns the loaded model, on the graphics card only if a check run works there."""
+    # Another model may be loading or downloading right now. That must not hold up this one.
+    model = _faster_whisper_cache.get(model_size)
+    if model is not None:
+        return model
+    with _faster_whisper_lock:
+        if model_size in _faster_whisper_cache:
+            return _faster_whisper_cache[model_size]
+        device, compute_type = get_whisper_device_and_compute_type()
+        if device == "cpu":
+            return _load_on_cpu(model_size)
+        from faster_whisper import WhisperModel
+        model = None
+        try:
+            model = WhisperModel(model_size, device=device, compute_type=compute_type, cpu_threads=4)
+            _check_run(model)
+        except Exception as e:
+            if not _is_cuda_error(e):
+                if model is not None:
+                    _abandoned_models.append(model)
+                # Raises again when the model is the problem, for example when it can't be downloaded.
+                return _load_on_cpu(model_size)
+            return _leave_cuda(model_size, e, model)
+        _faster_whisper_cache[model_size] = model
+        print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} ({compute_type}).")
+        return model
+
+def _device_of(model) -> str:
+    return str(getattr(getattr(model, "model", None), "device", "cpu"))
+
+def _is_cuda_error(error: Exception) -> bool:
+    text = str(error).lower()
+    return any(word in text for word in ("cuda", "cublas", "cudnn", "device", "out of memory"))
+
 def prewarm_faster_whisper(target_model: str = None):
     """
-    Pre-warms faster-whisper model into GPU/CPU RAM and executes a dummy
-    inference pass with silence to force CUDA kernel compilation and cuBLAS context
-    allocation so that the first real user dictation has 0ms cold-start latency.
+    Loads the faster-whisper model and runs it once on silence, so that the first real
+    dictation doesn't wait for it.
     """
     try:
-        from faster_whisper import WhisperModel
-        model_size = resolve_faster_whisper_model_name(target_model)
-
-        global _faster_whisper_cache
-        if model_size not in _faster_whisper_cache:
-            device, compute_type = get_whisper_device_and_compute_type()
-            cpu_threads = min(8, os.cpu_count() or 4) if device == "cpu" else 4
-            print(f"[*] Pre-warming faster-whisper '{model_size}' onto {device.upper()} ({compute_type})...")
-            try:
-                model = WhisperModel(
-                    model_size,
-                    device=device,
-                    compute_type=compute_type,
-                    cpu_threads=cpu_threads
-                )
-                _faster_whisper_cache[model_size] = model
-                print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} successfully.")
-            except Exception as load_err:
-                if device == "cuda":
-                    print(f"[!] Prewarm on CUDA failed ({load_err}). Falling back to CPU...")
-                    cpu_threads = min(8, os.cpu_count() or 4)
-                    model = WhisperModel(
-                        model_size,
-                        device="cpu",
-                        compute_type="int8",
-                        cpu_threads=cpu_threads
-                    )
-                    _faster_whisper_cache[model_size] = model
-                else:
-                    return
-
-        # Crucial: Run a 0.1s dummy tensor to trigger CUDA JIT kernel compilation & cuBLAS context creation
-        model = _faster_whisper_cache.get(model_size)
-        if model is not None:
-            try:
-                import numpy as np
-                dummy = np.zeros(1600, dtype=np.float32)
-                list(model.transcribe(dummy, beam_size=1, language="en")[0])
-                print(f"[+] CUDA/CTranslate2 kernels pre-warmed for '{model_size}'. First dictation will have 0ms cold-start.")
-            except Exception as dummy_err:
-                print(f"[*] Warmup dummy inference notice: {dummy_err}")
+        # An English-only model was downloaded as such, so it must not become the multilingual one.
+        language = "en" if (target_model or "").endswith(".en") else "auto"
+        model_size = resolve_faster_whisper_model_name(target_model, language)
+        _check_run(load_faster_whisper(model_size))
+        print(f"[+] faster-whisper '{model_size}' is ready for the first dictation.")
     except Exception as e:
         print(f"[-] Prewarm failed: {e}")
 
@@ -425,6 +478,8 @@ def direct_provider_for_model(model_name: str) -> str:
 class TranscribeService:
     last_whisper_ms: float = 0.0
     last_provider: str = "Unknown"
+    # "cuda" or "cpu": where faster-whisper really ran last.
+    last_device: str = "cpu"
     last_model_id: str = ""
     last_model_name: str = ""
     # Set when the selected cloud model could not run and a local model was used
@@ -826,38 +881,11 @@ class TranscribeService:
         Ultra-fast CTranslate2 local whisper transcription.
         Runs in ~150-300ms on modern multicore CPU/CUDA with int8 quantization.
         """
-        from faster_whisper import WhisperModel
-        
         from model_manager import ModelManager
         active_model = model_name or getattr(self, "active_model_id", None) or ModelManager().get_active_model()
         model_size = resolve_faster_whisper_model_name(active_model, language)
 
-        global _faster_whisper_cache
-        if model_size not in _faster_whisper_cache:
-            device, compute_type = get_whisper_device_and_compute_type()
-            cpu_threads = min(8, os.cpu_count() or 4) if device == "cpu" else 4
-            print(f"[*] Loading faster-whisper model '{model_size}' onto {device.upper()} ({compute_type})...")
-            try:
-                _faster_whisper_cache[model_size] = WhisperModel(
-                    model_size,
-                    device=device,
-                    compute_type=compute_type,
-                    cpu_threads=cpu_threads
-                )
-                print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} ({compute_type}) successfully.")
-            except Exception as load_err:
-                if device == "cuda":
-                    print(f"[!] CUDA load failed for '{model_size}' ({load_err}). Falling back to CPU...")
-                    cpu_threads = min(8, os.cpu_count() or 4)
-                    _faster_whisper_cache[model_size] = WhisperModel(
-                        model_size,
-                        device="cpu",
-                        compute_type="int8",
-                        cpu_threads=cpu_threads
-                    )
-                else:
-                    raise
-        model = _faster_whisper_cache[model_size]
+        model = load_faster_whisper(model_size)
 
         kwargs = {
             "beam_size": 5, # Greedy (1) was measured to drop phrases on long dictations; keep beam search
@@ -873,68 +901,44 @@ class TranscribeService:
             kwargs["task"] = "translate"
 
         t_w0 = time.perf_counter()
-        try:
-            segments, info = model.transcribe(audio_path, **kwargs)
-            if with_timestamps:
-                lines = []
-                for seg in segments:
-                    start_s = int(seg.start)
-                    end_s = int(seg.end)
-                    start_str = f"{start_s//60:02d}:{start_s%60:02d}"
-                    end_str = f"{end_s//60:02d}:{end_s%60:02d}"
-                    t = seg.text.strip()
-                    if t:
-                        lines.append(f"[{start_str} - {end_str}] {t}")
-                result_text = "\n".join(lines)
-            else:
-                result_text = join_transcript_parts([seg.text for seg in segments])
-        except Exception as e:
-            err_str = str(e).lower()
-            if "cuda" in err_str or "cublas" in err_str or "device" in err_str:
-                print(f"[!] CUDA execution error ({e}). Falling back to CPU for '{model_size}'...")
-                cpu_threads = min(8, os.cpu_count() or 4)
-                model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=cpu_threads)
-                _faster_whisper_cache[model_size] = model
-                segments, info = model.transcribe(audio_path, **kwargs)
-                if with_timestamps:
-                    lines = []
-                    for seg in segments:
-                        start_s = int(seg.start)
-                        end_s = int(seg.end)
-                        start_str = f"{start_s//60:02d}:{start_s%60:02d}"
-                        end_str = f"{end_s//60:02d}:{end_s%60:02d}"
-                        t = seg.text.strip()
-                        if t:
-                            lines.append(f"[{start_str} - {end_str}] {t}")
-                    result_text = "\n".join(lines)
-                else:
-                    result_text = join_transcript_parts([seg.text for seg in segments])
-            elif kwargs.get("vad_filter"):
-                print(f"[!] faster-whisper VAD error ({e}). Retrying transcription with vad_filter=False...")
-                kwargs["vad_filter"] = False
-                kwargs.pop("vad_parameters", None)
-                segments, info = model.transcribe(audio_path, **kwargs)
-                if with_timestamps:
-                    lines = []
-                    for seg in segments:
-                        start_s = int(seg.start)
-                        end_s = int(seg.end)
-                        start_str = f"{start_s//60:02d}:{start_s%60:02d}"
-                        end_str = f"{end_s//60:02d}:{end_s%60:02d}"
-                        t = seg.text.strip()
-                        if t:
-                            lines.append(f"[{start_str} - {end_str}] {t}")
-                    result_text = "\n".join(lines)
-                else:
-                    result_text = join_transcript_parts([seg.text for seg in segments])
-            else:
-                raise e
+        def run() -> str:
+            segments, _ = model.transcribe(audio_path, **kwargs)
+            if not with_timestamps:
+                return join_transcript_parts([seg.text for seg in segments])
+            lines = []
+            for seg in segments:
+                start_s, end_s = int(seg.start), int(seg.end)
+                text = seg.text.strip()
+                if text:
+                    lines.append(f"[{start_s//60:02d}:{start_s%60:02d} - {end_s//60:02d}:{end_s%60:02d}] {text}")
+            return "\n".join(lines)
 
+        def run_or_leave_cuda() -> str:
+            nonlocal model
+            try:
+                return run()
+            except Exception as e:
+                if _device_of(model) == "cpu" or not _is_cuda_error(e):
+                    raise
+                model = _leave_cuda(model_size, e, model)
+                return run()
+
+        try:
+            result_text = run_or_leave_cuda()
+        except Exception as e:
+            if _cuda_failed and _device_of(model) != "cpu":
+                raise  # There is no working model to try again with.
+            print(f"[!] faster-whisper error ({e}). Retrying transcription with vad_filter=False...")
+            kwargs["vad_filter"] = False
+            kwargs.pop("vad_parameters", None)
+            result_text = run_or_leave_cuda()
+
+        TranscribeService.last_device = _device_of(model)
         self.last_whisper_ms = (time.perf_counter() - t_w0) * 1000.0
         self.last_provider = f"faster-whisper ({model_size})"
         TranscribeService.last_whisper_ms = self.last_whisper_ms
         TranscribeService.last_provider = self.last_provider
-        print(f"[*] faster-whisper transcribed audio in {self.last_whisper_ms:.1f}ms [{self.last_provider}]")
+        print(f"[*] faster-whisper transcribed audio in {self.last_whisper_ms:.1f}ms [{self.last_provider}, {self.last_device}]")
         return result_text
 
     def transcribe_local_python(self, audio_path: str, prompt_str: str = "", language: str = "auto", translate_to_english: bool = False, enable_auto_completion: bool = False) -> str:

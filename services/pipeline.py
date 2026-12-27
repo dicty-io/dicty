@@ -605,6 +605,8 @@ async def process_transcription(
     import platform
     is_arm64 = platform.machine().lower() in ["arm64", "aarch64"]
     hw_accel = "Apple Metal GPU (ARM64)" if is_arm64 else "CPU Only (x86_64 / '-ng' flag active)"
+    if not used_pre_transcribed and TranscribeService.last_provider.startswith("faster-whisper") and TranscribeService.last_device == "cuda":
+        hw_accel = "NVIDIA GPU (CUDA)"
     is_server_active = whisper_server.whisper_server_process is not None and whisper_server.whisper_server_process.poll() is None
     if pre_transcribed_text:
         exec_mode = "Instant VAD Streaming / In-Memory"
