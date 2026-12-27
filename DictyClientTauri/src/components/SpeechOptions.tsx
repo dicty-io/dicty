@@ -16,16 +16,23 @@ interface Props {
   onModelChange: (modelId: string) => void;
   language: string;
   onLanguageChange: (language: string) => void;
+  disabled?: boolean;
 }
 
 const LABEL = "text-[11px] font-bold tracking-wider uppercase text-white/50 block";
 const SELECT =
-  "w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5D6658]";
+  "w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-[#5D6658] disabled:opacity-50";
 
 const isEnglishOnly = (id: string) => id.endsWith(".en") || id === "distil-large-v3";
 
-/// The speech model and spoken language for transcribing a recording again.
-export const ReprocessAudioOptions: React.FC<Props> = ({ modelId, onModelChange, language, onLanguageChange }) => {
+/// The speech model and spoken language for transcribing a recording or a file.
+export const SpeechOptions: React.FC<Props> = ({
+  modelId,
+  onModelChange,
+  language,
+  onLanguageChange,
+  disabled,
+}) => {
   const [models, setModels] = useState<SpeechModel[]>([]);
   const activeId = localStorage.getItem("dicty_active_model") || "base.en";
 
@@ -53,7 +60,7 @@ export const ReprocessAudioOptions: React.FC<Props> = ({ modelId, onModelChange,
     <div className="space-y-3 p-3 rounded-xl bg-white/[0.03] border border-white/10">
       <label className="block space-y-1.5">
         <span className={LABEL}>Speech model</span>
-        <select value={modelId} onChange={(event) => onModelChange(event.target.value)} className={SELECT}>
+        <select value={modelId} onChange={(event) => onModelChange(event.target.value)} disabled={disabled} className={SELECT}>
           <option value="" className="bg-[#141716]">
             The one in use ({activeName})
           </option>
@@ -68,7 +75,7 @@ export const ReprocessAudioOptions: React.FC<Props> = ({ modelId, onModelChange,
 
       <label className="block space-y-1.5">
         <span className={LABEL}>Spoken language</span>
-        <select value={language} onChange={(event) => onLanguageChange(event.target.value)} className={SELECT}>
+        <select value={language} onChange={(event) => onLanguageChange(event.target.value)} disabled={disabled} className={SELECT}>
           {WHISPER_LANGUAGES.map((item) => (
             <option key={item.code} value={item.code} className="bg-[#141716]">
               {item.name}

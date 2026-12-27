@@ -472,7 +472,7 @@ export const VoiceQueueView: React.FC = () => {
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       {/* Index Capsule */}
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-600/80 text-white font-mono text-[11px] font-bold shadow-sm">
+                      <span className="on-accent px-2 py-0.5 rounded-full bg-indigo-600/80 text-white font-mono text-[11px] font-bold shadow-sm">
                         #{idx + 1}
                       </span>
 

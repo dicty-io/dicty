@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
 import { RichMarkdownDocumentView } from "../components/RichMarkdownDocumentView";
-import { ReprocessAudioOptions } from "../components/ReprocessAudioOptions";
+import { SpeechOptions } from "../components/SpeechOptions";
 import { engineApi } from "../services/engineApi";
 import { dictationSettings } from "../services/dictationSettings";
 import { speechRoute, textModelRequest } from "../services/textModel";
@@ -1681,7 +1681,7 @@ export const HistoryView: React.FC = () => {
             </div>
 
             {retranscribeAudio && (
-              <ReprocessAudioOptions
+              <SpeechOptions
                 modelId={reprocessModelId}
                 onModelChange={setReprocessModelId}
                 language={reprocessLanguage}

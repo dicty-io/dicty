@@ -190,6 +190,21 @@ export default function App() {
     } catch {}
   }, []);
 
+  // A file dropped beside a drop zone would open in place of the app.
+  useEffect(() => {
+    const ignoreFile = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files") || event.defaultPrevented) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    };
+    window.addEventListener("dragover", ignoreFile);
+    window.addEventListener("drop", ignoreFile);
+    return () => {
+      window.removeEventListener("dragover", ignoreFile);
+      window.removeEventListener("drop", ignoreFile);
+    };
+  }, []);
+
   // Auto-sync settings & vocabulary on startup if logged in with Dicty (safe against offline / no internet)
   useEffect(() => {
     let isMounted = true;
