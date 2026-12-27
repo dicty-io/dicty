@@ -4,6 +4,7 @@ import sys
 import unittest
 import json
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 import uuid
 from unittest.mock import patch
@@ -74,6 +75,19 @@ class TestHistoryRetentionAndTagging(unittest.TestCase):
                 os.remove(self.audio_path)
             except Exception:
                 pass
+
+    def test_clear_history_answers_and_empties_it(self):
+        history_manager.add_record({"id": "one", "text": "first", "audio_file": ""})
+        answers = []
+        # In a thread, because a deadlock would otherwise hang the whole test run.
+        request = threading.Thread(
+            target=lambda: answers.append(self.client.delete("/history/clear")), daemon=True
+        )
+        request.start()
+        request.join(timeout=10)
+        self.assertTrue(answers, "clearing the history did not finish")
+        self.assertEqual(answers[0].status_code, 200)
+        self.assertEqual(history_manager.get_all(), [])
 
     def test_get_and_update_retention_settings(self):
         # GET retention settings

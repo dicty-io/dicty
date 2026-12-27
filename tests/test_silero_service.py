@@ -3,6 +3,10 @@ import unittest
 import os
 import wave
 import io
+import json
+import sys
+from unittest import mock
+import silero_service
 from silero_service import SileroService, SILERO_VOICES_CONFIG, SILERO_LANG_CONFIG
 
 class TestSileroService(unittest.TestCase):
@@ -61,6 +65,39 @@ class TestSileroService(unittest.TestCase):
             duration = wf.getnframes() / float(wf.getframerate())
             # Paragraph with numbers normalized is ~16-17s
             self.assertGreater(duration, 14.0, f"Expected duration > 14s, got {duration:.2f}s")
+
+class TestTorchWheelSelection(unittest.TestCase):
+    """The speech engine is downloaded from PyPI and has to fit the platform."""
+
+    def pick(self, system: str, machine: str) -> str:
+        tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+        tag = f"{tag}-{tag}{getattr(sys, 'abiflags', '')}"
+        names = [
+            f"torch-2.9.1-{tag}-manylinux_2_28_x86_64.whl",
+            f"torch-2.9.1-{tag}-win_arm64.whl",
+            f"torch-2.9.1-{tag}-win_amd64.whl",
+            f"torch-2.9.1-{tag}-macosx_11_0_arm64.whl",
+        ]
+        files = [{"filename": name, "url": f"https://example.com/{name}"} for name in names]
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            {"releases": {"2.9.1": files}}
+        ).encode("utf-8")
+        with mock.patch.object(silero_service, "open_url_safe", return_value=response), \
+                mock.patch.object(silero_service.sys, "platform", system), \
+                mock.patch.object(silero_service.platform, "machine", return_value=machine):
+            return silero_service.get_torch_wheel_info()["filename"]
+
+    def test_windows_gets_a_windows_wheel(self):
+        self.assertTrue(self.pick("win32", "AMD64").endswith("-win_amd64.whl"))
+        self.assertTrue(self.pick("win32", "ARM64").endswith("-win_arm64.whl"))
+
+    def test_mac_gets_a_mac_wheel(self):
+        self.assertTrue(self.pick("darwin", "arm64").endswith("-macosx_11_0_arm64.whl"))
+
+    def test_no_wheel_for_this_platform_is_an_error(self):
+        with self.assertRaises(RuntimeError):
+            self.pick("darwin", "x86_64")
 
 if __name__ == "__main__":
     unittest.main()

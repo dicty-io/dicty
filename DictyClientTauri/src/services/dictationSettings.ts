@@ -242,6 +242,11 @@ export function startDictationSettingsSync(): () => void {
         await modesStore.refresh();
         if (modesStore.getSnapshot().loaded) {
           if (!stopped) pushToNative();
+          // Gives the engine's modes the ids of the profiles, for the tray menu too.
+          await modesStore.migrateIfNeeded(getStoredProfiles());
+          // How long a mode picked by hand stays, from the App Rules page.
+          const scope = (await engineApi.getAppRules())?.settings?.override_scope;
+          if (scope && !stopped) await invoke("set_override_scope", { scope });
           return;
         }
       } catch {

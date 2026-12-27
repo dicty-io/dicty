@@ -242,6 +242,9 @@ jobs:
       - name: Check Rust Compilation
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
 
+      - name: Run Rust Tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Verify Tauri Package Versions Match
         run: npm run check-versions
 

@@ -430,6 +430,8 @@ class TranscribeService:
     # Set when the selected cloud model could not run and a local model was used
     # instead: {"model", "model_name", "reason", "provider", "local_model"}.
     last_cloud_fallback: Optional[dict] = None
+    # Why the last transcription could not run. Empty text without it means no speech.
+    last_error: str = ""
 
     def __init__(self):
         self.last_whisper_ms = 0.0
@@ -1341,6 +1343,7 @@ class TranscribeService:
         cloud_success = False
         fallback_reason = ""
         TranscribeService.last_cloud_fallback = None
+        TranscribeService.last_error = ""
         is_cloud_model = bool(
             (active_model_dict and active_model_dict.get("is_cloud", False))
             or ("/" in active_model_id)
@@ -1394,6 +1397,7 @@ class TranscribeService:
             import asyncio
 
             transcription_done = False
+            failure = "No speech engine is available on this computer."
             is_win = sys.platform == "win32" or platform.system() == "Windows"
 
             # 1. On Windows: faster-whisper (CTranslate2 + CUDA) is the native GPU engine
@@ -1404,6 +1408,7 @@ class TranscribeService:
                     transcription_done = True
                 except Exception as faster_err:
                     print(f"[-] Local faster-whisper failed: {faster_err}")
+                    failure = f"The speech engine failed: {faster_err}"
 
             if not transcription_done and can_cpp:
                 # Preferred on macOS with Apple Silicon Metal/CoreML GPU
@@ -1413,6 +1418,7 @@ class TranscribeService:
                     transcription_done = True
                 except Exception as cpp_err:
                     print(f"[-] whisper.cpp transcription failed: {cpp_err}")
+                    failure = f"The speech engine failed: {cpp_err}"
 
             if not transcription_done and can_faster:
                 try:
@@ -1421,6 +1427,7 @@ class TranscribeService:
                     transcription_done = True
                 except Exception as faster_err:
                     print(f"[-] Local faster-whisper failed: {faster_err}")
+                    failure = f"The speech engine failed: {faster_err}"
 
             if not transcription_done and can_python:
                 # 3. Fallback to local python whisper package
@@ -1430,6 +1437,7 @@ class TranscribeService:
                     transcription_done = True
                 except Exception as python_err:
                     print(f"[-] Local python-whisper failed: {python_err}")
+                    failure = f"The speech engine failed: {python_err}"
 
             if transcription_done:
                 if self.last_model_id and str(self.last_provider).startswith("openai-whisper"):
@@ -1465,9 +1473,13 @@ class TranscribeService:
                         used_model_id = target_fallback_model
                     except Exception as remote_err:
                         print(f"[-] Remote transcription fallback failed: {remote_err}")
+                        failure = f"The cloud speech service failed: {remote_err}"
                 else:
                     if not has_any_local:
                         print("[-] Cannot perform Cloud STT fallback: No Cloud STT API key or Dicty Cloud connection configured.")
+
+                if not transcription_done:
+                    TranscribeService.last_error = failure
 
         used_model_dict = next((m for m in models if m["id"] == used_model_id), None)
         used_model_name = (used_model_dict or {}).get("name") or used_model_id

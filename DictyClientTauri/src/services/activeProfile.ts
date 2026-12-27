@@ -52,7 +52,8 @@ export function syncProfileToRust(profile: ProfileItem): void {
   }
 }
 
-export function activateProfile(profile: ProfileItem): void {
+/// A pick by the user goes before the rules for single apps. A stand-in doesn't.
+export function activateProfile(profile: ProfileItem, isUserPick = true): void {
   try {
     localStorage.setItem("dicty_active_profile", profile.id);
     if (profile.whisperModel) localStorage.setItem("dicty_active_model", profile.whisperModel);
@@ -61,9 +62,7 @@ export function activateProfile(profile: ProfileItem): void {
   }
   syncProfileToRust(profile);
   if (profile.whisperModel) engineApi.setActiveModel(profile.whisperModel).catch(() => {});
-  // The user's own pick goes before the rules for single apps.
-  invoke("set_manual_override_active", { active: true }).catch(() => {});
-  invoke("set_active_mode", { profileId: profile.id }).catch(() => {});
+  invoke("set_active_mode", { profileId: profile.id, manual: isUserPick }).catch(() => {});
   const mode = engineModeForProfile(modesStore.getSnapshot(), profile);
   if (mode?.id) modesStore.setActiveMode(mode.id);
   window.dispatchEvent(new Event("storage"));

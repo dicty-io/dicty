@@ -114,6 +114,14 @@ pub fn recapture_foreground_window() {
     }
 }
 
+/// The window the last dictation was pasted into, or 0.
+pub fn target_window() -> isize {
+    #[cfg(target_os = "windows")]
+    return TARGET_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(target_os = "windows"))]
+    0
+}
+
 /// The app the last dictation went to, or an empty string.
 pub fn target_app_id() -> String {
     let guard = CURRENT_TARGET_APP.lock().unwrap();
