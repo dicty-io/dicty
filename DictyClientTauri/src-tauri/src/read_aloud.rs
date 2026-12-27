@@ -10,40 +10,63 @@ const NOTHING_SELECTED: &str =
 
 /// The player is preparing or playing something.
 static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The hotkey is held down, for the "hold to read" style.
-static IS_HELD: AtomicBool = AtomicBool::new(false);
+/// The hotkey, for the "hold to read" style. Each press may read one selection, and
+/// only while that same press is held.
+static HOLD: Mutex<Hold> = Mutex::new(Hold { press: 0, is_held: false });
 /// Only one selection is taken at a time.
 static IS_CAPTURING: AtomicBool = AtomicBool::new(false);
+
+struct Hold {
+    press: u64,
+    is_held: bool,
+}
+
+impl Hold {
+    /// Returns the number of the press. A repeated key is still the same press.
+    fn mark(&mut self, held: bool) -> u64 {
+        if held && !self.is_held {
+            self.press += 1;
+        }
+        self.is_held = held;
+        self.press
+    }
+
+    fn allows(&self, press: u64) -> bool {
+        self.is_held && self.press == press
+    }
+}
 
 /// Starts reading the selection, or stops what is being read.
 pub async fn toggle(app: &AppHandle) {
     if IS_ACTIVE.load(Ordering::SeqCst) {
         stop(app);
     } else {
-        read_selection(app, false).await;
+        read_selection(app, None).await;
     }
 }
 
 /// Call this before the task that runs `hold_pressed`: the release can be handled first.
-pub fn mark_held(held: bool) {
-    IS_HELD.store(held, Ordering::SeqCst);
+pub fn mark_held(held: bool) -> u64 {
+    HOLD.lock().unwrap().mark(held)
 }
 
-pub async fn hold_pressed(app: &AppHandle) {
-    read_selection(app, true).await;
+pub async fn hold_pressed(app: &AppHandle, press: u64) {
+    read_selection(app, Some(press)).await;
 }
 
 pub fn stop(app: &AppHandle) {
     let _ = app.emit("dicty:read-aloud-stop", ());
 }
 
-async fn read_selection(app: &AppHandle, only_while_held: bool) {
+async fn read_selection(app: &AppHandle, press: Option<u64>) {
     if IS_CAPTURING.swap(true, Ordering::SeqCst) {
         return;
     }
     let text = crate::paste::selected_text().await;
     IS_CAPTURING.store(false, Ordering::SeqCst);
-    if only_while_held && !IS_HELD.load(Ordering::SeqCst) {
+    // Kept until the event is out, so that a release always stops it afterwards.
+    let hold = HOLD.lock().unwrap();
+    if press.is_some_and(|press| !hold.allows(press)) {
         return;
     }
     match text {
@@ -123,4 +146,22 @@ pub async fn set_player_visible(
     player.show().map_err(|e| e.to_string())?;
     let _ = player.set_always_on_top(true);
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_released_press_can_not_read_during_the_next_one() {
+        let mut hold = Hold { press: 0, is_held: false };
+        let first = hold.mark(true);
+        assert_eq!(hold.mark(true), first, "a repeated key is the same press");
+        assert!(hold.allows(first));
+        hold.mark(false);
+        assert!(!hold.allows(first));
+        let second = hold.mark(true);
+        assert!(!hold.allows(first));
+        assert!(hold.allows(second));
+    }
 }

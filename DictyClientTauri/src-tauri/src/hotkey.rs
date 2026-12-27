@@ -1826,11 +1826,11 @@ fn apply_shortcuts(app: &AppHandle, keys: ShortcutKeys) -> Vec<ShortcutFailure> 
             if !passes_double_tap(&REQUIRE_DOUBLE_TAP_SPEAK, &LAST_CUSTOM_SPEAK_PRESS_MS) {
                 return;
             }
-            read_aloud::mark_held(true);
+            let press = read_aloud::mark_held(true);
             let h = app_h.clone();
             tauri::async_runtime::spawn(async move {
                 if is_hold {
-                    read_aloud::hold_pressed(&h).await;
+                    read_aloud::hold_pressed(&h, press).await;
                 } else {
                     read_aloud::toggle(&h).await;
                 }
