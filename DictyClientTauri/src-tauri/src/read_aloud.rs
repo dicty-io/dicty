@@ -47,14 +47,12 @@ async fn read_selection(app: &AppHandle, only_while_held: bool) {
         return;
     }
     match text {
-        Some(text) => {
+        Ok(Some(text)) => {
             let _ = app.emit("dicty:read-aloud", serde_json::json!({ "text": text }));
         }
-        None => {
-            let _ = app.emit(
-                "dicty:backend-error",
-                serde_json::json!({ "error": NOTHING_SELECTED }),
-            );
+        problem => {
+            let message = problem.err().unwrap_or(NOTHING_SELECTED);
+            let _ = app.emit("dicty:backend-error", serde_json::json!({ "error": message }));
         }
     }
 }
