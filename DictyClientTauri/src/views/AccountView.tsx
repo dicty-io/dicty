@@ -20,6 +20,7 @@ import {
 import { engineApi } from "../services/engineApi";
 import { UserAccount } from "../types/engine";
 import { openExternalUrl } from "../utils/browser";
+import { syncTextModel } from "../services/textModel";
 
 const AUTH_STORAGE_KEY = "dicty_auth_user";
 const TOKEN_STORAGE_KEY = "dicty_jwt_token";
@@ -191,6 +192,9 @@ export const AccountView: React.FC = () => {
       if (unlisten) unlisten();
     };
   }, []);
+
+  // Dictation must not keep using the token from before a sign-in or sign-out.
+  useEffect(() => syncTextModel(), [user]);
 
   const handleLogout = async () => {
     await engineApi.logout();
