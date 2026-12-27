@@ -170,12 +170,15 @@ fn shared_words(a: &str, b: &str) -> usize {
     words(a).intersection(&words(b)).count()
 }
 
-/// Starts watching the field that `text` was just pasted into. Any earlier watch is
-/// finished (and reported) first.
-pub fn start(app: &tauri::AppHandle, text: &str) {
+/// Starts watching the field that `text` was just pasted into. `window` is where the
+/// paste went. Any earlier watch is finished (and reported) first.
+pub fn start(app: &tauri::AppHandle, text: &str, window: isize) {
     let text = normalize(text.trim());
-    if text.chars().count() >= 2 && crate::dictation_settings::current().may_learn_from_edits() {
-        watcher::send(app, watcher::Command::Start { text });
+    if text.chars().count() < 2 {
+        return;
+    }
+    if let Some(period) = crate::dictation_settings::learning_period() {
+        watcher::send(app, watcher::Command::Start { text, period, window });
     }
 }
 
@@ -193,6 +196,7 @@ pub fn selected_text() -> crate::paste::Selection {
 mod watcher {
     use super::*;
     use crate::paste::Selection;
+    use crate::dictation_settings::learning_period;
     use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
@@ -219,7 +223,7 @@ mod watcher {
     const APP_TIMEOUT_MS: u32 = 500;
 
     pub enum Command {
-        Start { text: String },
+        Start { text: String, period: u64, window: isize },
         Finish,
     }
 
@@ -242,6 +246,8 @@ mod watcher {
         max_length: i32,
         anchors: Anchors,
         app_id: String,
+        /// Learning may have been off since then, even if it is on again.
+        period: u64,
         started: Instant,
         last_read: WindowRead,
     }
@@ -262,10 +268,10 @@ mod watcher {
                 commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match command {
-                Ok(Command::Start { text }) => {
+                Ok(Command::Start { text, period, window }) => {
                     finish(&app, session.take());
                     // Apps without readable text fields are skipped.
-                    session = capture(&automation, &text).ok().flatten();
+                    session = capture(&automation, &text, period, window).ok().flatten();
                 }
                 Ok(Command::Finish) => finish(&app, session.take()),
                 Err(RecvTimeoutError::Timeout) => {
@@ -321,19 +327,31 @@ mod watcher {
         }
     }
 
-    fn capture(automation: &IUIAutomation2, pasted: &str) -> Result<Option<Session>> {
+    fn capture(
+        automation: &IUIAutomation2,
+        pasted: &str,
+        period: u64,
+        target: isize,
+    ) -> Result<Option<Session>> {
         unsafe {
             // Take the field that has focus right after the paste. Only this field
-            // is read later, even if the focus moves on.
-            let window = GetForegroundWindow();
+            // is read later, even if the focus moves on. If the user is already in
+            // another window, that field did not get the text and is left alone.
+            let window = HWND(target as *mut std::ffi::c_void);
+            if target == 0 || GetForegroundWindow() != window {
+                return Ok(None);
+            }
             let element = automation.GetFocusedElement()?;
+            if GetForegroundWindow() != window {
+                return Ok(None);
+            }
             if element.CurrentIsPassword()?.as_bool()
                 || element.CurrentProcessId()? as u32 == std::process::id()
             {
                 return Ok(None);
             }
             std::thread::sleep(CAPTURE_DELAY);
-            if !crate::dictation_settings::current().may_learn_from_edits() {
+            if learning_period() != Some(period) {
                 return Ok(None);
             }
 
@@ -375,6 +393,7 @@ mod watcher {
                 max_length,
                 anchors,
                 app_id: crate::paste::target_app_id(),
+                period,
                 started: Instant::now(),
                 last_read: read,
             }))
@@ -404,7 +423,7 @@ mod watcher {
         // Once the user is in another app, whatever they fixed is final.
         if session.started.elapsed() > WATCH_TIME
             || unsafe { GetForegroundWindow() } != session.window
-            || !crate::dictation_settings::current().may_learn_from_edits()
+            || learning_period() != Some(session.period)
         {
             return false;
         }
@@ -420,7 +439,7 @@ mod watcher {
 
     fn finish(app: &AppHandle, session: Option<Session>) {
         let Some(session) = session else { return };
-        if !crate::dictation_settings::current().may_learn_from_edits() {
+        if learning_period() != Some(session.period) {
             return;
         }
         // The user may have fixed the text since the last poll. A field that was
@@ -430,13 +449,16 @@ mod watcher {
             .and_then(|read| dictated_span(&read, &session.anchors))
             .or_else(|| dictated_span(&session.last_read, &session.anchors));
         if let Some(edited) = edited.filter(|edited| *edited != session.anchors.pasted) {
-            report(app.clone(), session.anchors.pasted, edited, session.app_id);
+            report(app.clone(), session.anchors.pasted, edited, session.app_id, session.period);
         }
     }
 
-    fn report(app: AppHandle, pasted: String, edited: String, app_id: String) {
+    fn report(app: AppHandle, pasted: String, edited: String, app_id: String, period: u64) {
         use tauri::Emitter;
         tauri::async_runtime::spawn(async move {
+            if learning_period() != Some(period) {
+                return;
+            }
             let client = crate::engine_http::client(Duration::from_secs(10));
             let request = client
                 .post(crate::engine_http::url("/vocabulary/learn"))
@@ -447,6 +469,10 @@ mod watcher {
             let Ok(json) = response.json::<serde_json::Value>().await else {
                 return;
             };
+            // The user may have switched learning off while the engine was working.
+            if learning_period() != Some(period) {
+                return;
+            }
             if let Some(suggestion) = json.get("suggestion").filter(|value| value.is_object()) {
                 let _ = app.emit("dicty:vocabulary-suggestion", suggestion.clone());
             }
@@ -461,13 +487,13 @@ mod watcher {
     }
 
     pub enum Command {
-        Start { text: String },
+        Start { text: String, period: u64, window: isize },
         Finish,
     }
 
     pub fn send(_app: &tauri::AppHandle, command: Command) {
-        if let Command::Start { text } = command {
-            drop(text);
+        if let Command::Start { text, period, window } = command {
+            drop((text, period, window));
         }
     }
 }

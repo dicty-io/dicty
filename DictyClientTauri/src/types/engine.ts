@@ -86,7 +86,7 @@ export interface AppRuleItem {
 export interface AppRulesSettings {
   enabled: boolean;
   fallback_mode_id: string;
-  override_scope: 'recording' | 'until_switched_back';
+  override_scope: 'recording' | 'manual';
   prompt_to_learn: boolean;
 }
 

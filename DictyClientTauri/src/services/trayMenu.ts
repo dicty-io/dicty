@@ -114,7 +114,11 @@ export function startTrayMenuSync(): () => void {
     push();
   }).then(keep, () => {});
 
-  // A microphone may have been plugged in since the last recording.
+  const onDevicesChanged = () => {
+    refreshDevices().catch(() => {});
+  };
+  navigator.mediaDevices?.addEventListener("devicechange", onDevicesChanged);
+  // In case Windows did not announce a new microphone.
   listen<{ is_recording?: boolean }>("dicty:recording-state-changed", (event) => {
     if (event.payload?.is_recording === false) refreshDevices().catch(() => {});
   }).then(keep, () => {});
@@ -126,6 +130,7 @@ export function startTrayMenuSync(): () => void {
     stopped = true;
     unlisteners.forEach((unlisten) => unlisten());
     unsubscribe();
+    navigator.mediaDevices?.removeEventListener("devicechange", onDevicesChanged);
     window.removeEventListener("storage", push);
     window.removeEventListener("blur", push);
   };

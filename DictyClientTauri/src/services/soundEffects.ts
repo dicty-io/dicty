@@ -34,7 +34,10 @@ export const DEFAULT_WINDOWS_SOUNDS: SystemSoundEntry[] = [
 export async function syncStoredSoundConfig(): Promise<void> {
   const get = (key: string, fallback: string) => localStorage.getItem(key) || fallback;
   const generation = ++soundConfigGeneration;
-  const [startPath, stopPath] = await Promise.all([nativeCuePath("start"), nativeCuePath("stop")]);
+  // One at a time, so that an older choice can't overwrite the file of a newer one.
+  const paths = cueQueue.then(() => Promise.all([nativeCuePath("start"), nativeCuePath("stop")]));
+  cueQueue = paths.catch(() => {});
+  const [startPath, stopPath] = await paths;
   // A newer choice was made while this one was being prepared.
   if (generation !== soundConfigGeneration) return;
   await invoke("save_sound_config", {
@@ -54,6 +57,7 @@ export async function syncStoredSoundConfig(): Promise<void> {
 type Cue = "start" | "stop";
 
 let soundConfigGeneration = 0;
+let cueQueue: Promise<unknown> = Promise.resolve();
 
 const DEFAULT_CUE_PATHS: Record<Cue, string> = {
   start: "C:\\Windows\\Media\\Speech On.wav",

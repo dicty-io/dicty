@@ -269,6 +269,7 @@ export default function App() {
                   }
                 } catch {}
               }
+              syncTextModel();
               await engineApi.submitToken(token);
               window.dispatchEvent(new Event("storage"));
             } catch (err) {
