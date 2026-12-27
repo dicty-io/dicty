@@ -27,7 +27,10 @@ import {
 } from "lucide-react";
 import { SettingsPageHeader } from "../components/SettingsPageHeader";
 import { RichMarkdownDocumentView } from "../components/RichMarkdownDocumentView";
+import { ReprocessAudioOptions } from "../components/ReprocessAudioOptions";
 import { engineApi } from "../services/engineApi";
+import { dictationSettings } from "../services/dictationSettings";
+import { speechRoute, textModelRequest } from "../services/textModel";
 import { engineFetch } from "../services/engineClient";
 
 interface HistoryRecord {
@@ -47,10 +50,14 @@ interface HistoryRecord {
   speaking_wpm?: number;
   engine_wpm?: number;
   app_id?: string;
+  model_id?: string | null;
   target_app_name?: string;
   resolved_mode?: string;
   resolution_source?: string;
 }
+
+/// The path stays in the record after the file was deleted, so the engine's check decides.
+const hasAudio = (record: HistoryRecord): boolean => record.has_audio ?? Boolean(record.audio_file);
 
 interface HistoryUpdate {
   id: string;
@@ -111,6 +118,9 @@ export const HistoryView: React.FC = () => {
   const [formatStyle, setFormatStyle] = useState<"raw" | "note" | "email" | "message" | "book" | "custom">("raw");
   const [customPrompt, setCustomPrompt] = useState("");
   const [retranscribeAudio, setRetranscribeAudio] = useState(false);
+  const [reprocessModelId, setReprocessModelId] = useState("");
+  const [reprocessLanguage, setReprocessLanguage] = useState("auto");
+  const [translateToEnglish, setTranslateToEnglish] = useState(false);
   const [isReprocessing, setIsReprocessing] = useState(false);
   const [reprocessError, setReprocessError] = useState<string | null>(null);
 
@@ -465,18 +475,8 @@ export const HistoryView: React.FC = () => {
     });
 
     try {
-      const provider = localStorage.getItem("llmProvider") || "openrouter";
-      const model = localStorage.getItem("llmModel") || "qwen/qwen3.7-plus";
-      const baseUrl = localStorage.getItem("llmBaseUrl") || "http://localhost:1234/v1";
-      const llmApiKey = localStorage.getItem("llmApiKey") || "";
-      const openaiApiKey = localStorage.getItem("openaiApiKey") || "";
-
       const res = await engineApi.summarizeHistory(recordId, {
-        llm_provider: provider,
-        llm_model: model,
-        llm_base_url: baseUrl,
-        llm_api_key: llmApiKey,
-        openai_api_key: openaiApiKey,
+        ...textModelRequest(),
         notes: notesToSend,
       });
 
@@ -521,6 +521,9 @@ export const HistoryView: React.FC = () => {
     setFormatStyle("raw");
     setCustomPrompt("");
     setRetranscribeAudio(false);
+    setReprocessModelId("");
+    setReprocessLanguage(dictationSettings.get().language);
+    setTranslateToEnglish(false);
     setReprocessError(null);
   };
 
@@ -537,6 +540,15 @@ export const HistoryView: React.FC = () => {
             ? customPrompt.trim()
             : undefined,
         retranscribe_audio: retranscribeAudio,
+        translate_to_english: translateToEnglish,
+        ...textModelRequest(),
+        ...(retranscribeAudio
+          ? {
+              language: reprocessLanguage,
+              model_id: reprocessModelId || undefined,
+              speech_route: speechRoute(reprocessModelId || undefined),
+            }
+          : {}),
       });
       if (res?.status === "error" || res?.detail) {
         setReprocessError(res?.message || res?.detail || "Failed to re-process recording.");
@@ -824,7 +836,7 @@ export const HistoryView: React.FC = () => {
               {filteredRecords.map((record) => {
                 const isExpanded = expandedIds.has(record.id);
                 const isPlaying = playingId === record.id;
-                const hasAudio = Boolean(record.has_audio || record.audio_file);
+                const canPlay = hasAudio(record);
 
                 return (
                   <div
@@ -1215,9 +1227,9 @@ export const HistoryView: React.FC = () => {
                           {/* Play Audio Button */}
                           <button
                             onClick={() => togglePlayback(record.id)}
-                            disabled={!hasAudio}
+                            disabled={!canPlay}
                             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-all ${
-                              !hasAudio
+                              !canPlay
                                 ? "opacity-30 cursor-not-allowed text-white/40"
                                 : isPlaying
                                 ? "bg-red-500/20 text-red-300 border border-red-500/30"
@@ -1232,7 +1244,7 @@ export const HistoryView: React.FC = () => {
                             ) : (
                               <>
                                 <Play className="w-3 h-3" />
-                                <span>{hasAudio ? "Play Audio" : "No Audio"}</span>
+                                <span>{canPlay ? "Play Audio" : "No Audio"}</span>
                               </>
                             )}
                           </button>
@@ -1510,7 +1522,7 @@ export const HistoryView: React.FC = () => {
       {/* Reprocess Sheet Modal (1:1 with SwiftUI ReprocessModalSheet) */}
       {reprocessRecord && (
         <div className="fixed inset-0 bg-black/75 backdrop-blur-md z-50 flex items-center justify-center p-4">
-          <div className="w-full max-w-[500px] bg-[#1a1d22] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4 select-none animate-in fade-in zoom-in-95 duration-150">
+          <div className="w-full max-w-[500px] max-h-full overflow-y-auto bg-[#1a1d22] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4 select-none animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
             <div className="flex items-start justify-between">
               <div className="space-y-1">
@@ -1643,7 +1655,7 @@ export const HistoryView: React.FC = () => {
                       : "text-white/60 hover:text-white hover:bg-white/[0.04]"
                   }`}
                 >
-                  {reprocessRecord.has_audio || reprocessRecord.audio_file
+                  {hasAudio(reprocessRecord)
                     ? "Full Re-Transcribe (Audio)"
                     : "Full Re-Transcribe (No Audio)"}
                 </button>
@@ -1651,22 +1663,48 @@ export const HistoryView: React.FC = () => {
 
               {!retranscribeAudio ? (
                 <p className="text-[11px] text-white/40 leading-normal">
-                  {reprocessRecord.has_audio || reprocessRecord.audio_file
+                  {hasAudio(reprocessRecord)
                     ? "Restructures existing transcript with LLM. Fast & zero audio lag."
                     : "Restructures existing transcript with LLM (original audio was deleted or scrubbed)."}
                 </p>
               ) : (
                 <p className={`text-[11px] leading-normal ${
-                  reprocessRecord.has_audio || reprocessRecord.audio_file
+                  hasAudio(reprocessRecord)
                     ? "text-white/40"
                     : "text-amber-400 font-medium"
                 }`}>
-                  {reprocessRecord.has_audio || reprocessRecord.audio_file
+                  {hasAudio(reprocessRecord)
                     ? "Re-runs speech recognition from audio file. Useful if words were misheard or you changed models."
                     : "⚠️ Audio file is not available because it was scrubbed by retention policy."}
                 </p>
               )}
             </div>
+
+            {retranscribeAudio && (
+              <ReprocessAudioOptions
+                modelId={reprocessModelId}
+                onModelChange={setReprocessModelId}
+                language={reprocessLanguage}
+                onLanguageChange={setReprocessLanguage}
+              />
+            )}
+
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={translateToEnglish}
+                onChange={(event) => setTranslateToEnglish(event.target.checked)}
+                className="mt-0.5 accent-[#87B996]"
+              />
+              <span>
+                <span className="block text-xs font-medium text-white">Translate to English</span>
+                <span className="block text-[11px] text-white/45 mt-0.5">
+                  {retranscribeAudio
+                    ? "Writes speech in another language as English text."
+                    : "Translates the existing text with your text model."}
+                </span>
+              </span>
+            </label>
 
             {/* Error Banner */}
             {reprocessError && (
@@ -1688,7 +1726,7 @@ export const HistoryView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleStartReprocess}
-                disabled={isReprocessing}
+                disabled={isReprocessing || (retranscribeAudio && !hasAudio(reprocessRecord))}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[#52b788] hover:bg-[#40916c] text-black shadow-lg shadow-[#52b788]/20 transition-all disabled:opacity-50"
               >
                 <RotateCcw className={`w-3.5 h-3.5 ${isReprocessing ? "animate-spin" : ""}`} />

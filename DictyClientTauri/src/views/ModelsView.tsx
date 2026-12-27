@@ -26,6 +26,9 @@ import { listen } from "@tauri-apps/api/event";
 import { dictationSettings, useDictationSettings } from "../services/dictationSettings";
 import { engineApi } from "../services/engineApi";
 import { activateSpeechModel } from "../services/speechModel";
+import { LocalTextModels } from "../components/LocalTextModels";
+import { chooseCloudTextModel, hasDictyCloud, setTextModel, useTextModel } from "../services/textModel";
+import { useModesStore } from "../services/modesStore";
 import { getProviderIcon } from "../components/BrandIcons";
 import { OpenRouterExplorerModal } from "../components/OpenRouterExplorerModal";
 import { ToggleSwitch } from "../components/ToggleSwitch";
@@ -367,33 +370,6 @@ const ALL_MODELS: DictyModel[] = [
     description: "ElevenLabs' highly accurate Scribe V2 model, tuned for complex conversational nuances.",
   },
 
-  // --- Section 2: Local Text Models (GGUF) ---
-  {
-    id: "qwen2.5-1.5b-instruct",
-    name: "Qwen 2.5 1.5B",
-    size: "980 MB",
-    speed: 0.9,
-    accuracy: 0.95,
-    is_cloud: false,
-    category: "text",
-    is_downloaded: true,
-    quantization: "q5_0",
-    description: "Fast, lightweight local model for 100% offline text formatting and punctuation.",
-    supports_translation: true,
-  },
-  {
-    id: "llama-3.2-3b-instruct",
-    name: "Llama 3.2 3B",
-    size: "1.9 GB",
-    speed: 0.7,
-    accuracy: 0.98,
-    is_cloud: false,
-    category: "text",
-    is_downloaded: false,
-    description: "High-capability 3B local model for nuanced offline text editing and grammar correction.",
-    supports_translation: true,
-  },
-
   // --- Section 2B: Cloud Text Models (OpenRouter / Cloud) ---
   {
     id: "anthropic/claude-opus-5",
@@ -657,7 +633,11 @@ export const ModelsView: React.FC = () => {
   const [selectedLangFilter, setSelectedLangFilter] = useState<LanguageCategory>("all");
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<Set<string>>(new Set(["base.en", "base"]));
-  const [useDictyCloud, setUseDictyCloud] = useState<boolean>(false);
+  const textModel = useTextModel();
+  const aiLocation = useModesStore().capabilities?.ai_location;
+  const useDictyCloud = textModel.provider === "dicty_cloud";
+  const canUseDictyCloud = hasDictyCloud();
+  const setUseDictyCloud = (use: boolean) => setTextModel({ provider: use ? "dicty_cloud" : "openrouter" });
   const [inspectedModel, setInspectedModel] = useState<DictyModel | null>(null);
   const [showHeaderInfo, setShowHeaderInfo] = useState<boolean>(false);
   const [downloadingIds, setDownloadingIds] = useState<Map<string, number>>(new Map());
@@ -866,9 +846,6 @@ export const ModelsView: React.FC = () => {
   const cloudVoiceModels = modelsList.filter(
     (m) => m.category === "voice" && m.is_cloud
   );
-  const localTextModels = modelsList.filter(
-    (m) => m.category === "text" && !m.is_cloud
-  );
   const baseCloudTextModels = modelsList.filter(
     (m) => m.category === "text" && m.is_cloud
   );
@@ -905,8 +882,22 @@ export const ModelsView: React.FC = () => {
     return cloudTextModels.slice(0, 4);
   }, [showAllCloudTextModels, cloudTextModels]);
 
+  /// Voice models turn speech into text, text models clean it up. Each has its own choice.
+  const activateModel = (model: DictyModel) => {
+    if (model.category === "text") {
+      chooseCloudTextModel(model.id);
+      return;
+    }
+    setActiveModelId(model.id);
+    localStorage.setItem("dicty_active_model", model.id);
+    activateSpeechModel(model.id, model.name);
+  };
+
   const renderModelRow = (model: DictyModel) => {
-    const isActive = activeModelId === model.id;
+    const isActive =
+      model.category === "text"
+        ? textModel.model === model.id && textModel.provider !== "local" && aiLocation !== "local"
+        : activeModelId === model.id;
     const isSelected = selectedModelId === model.id;
     const isFav = favorites.has(model.id);
     const isDownloading = downloadingIds.has(model.id);
@@ -923,9 +914,8 @@ export const ModelsView: React.FC = () => {
             // Selecting the model lets user view & choose quantization options
             setSelectedModelId(selectedModelId === model.id ? null : model.id);
             if (model.is_downloaded || model.is_cloud) {
-              setActiveModelId(model.id);
-              localStorage.setItem("dicty_active_model", model.id);
-              activateSpeechModel(model.id, model.name);
+              activateModel(model);
+              if (model.category === "text") return;
 
               // Associate selected model with the currently active mode profile
               try {
@@ -1173,9 +1163,7 @@ export const ModelsView: React.FC = () => {
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    setActiveModelId(model.id);
-                    localStorage.setItem("dicty_active_model", model.id);
-                    activateSpeechModel(model.id, model.name);
+                    activateModel(model);
                   }}
                   className="text-white/30 hover:text-white transition-colors p-1"
                   title="Activate model"
@@ -1338,9 +1326,7 @@ export const ModelsView: React.FC = () => {
                       </span>
                       <button
                         onClick={() => {
-                          setActiveModelId(model.id);
-                          localStorage.setItem("dicty_active_model", model.id);
-                          activateSpeechModel(model.id, model.name);
+                          activateModel(model);
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                           isActive
@@ -1394,7 +1380,10 @@ export const ModelsView: React.FC = () => {
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap flex-shrink-0 self-start sm:self-auto">
           {/* Use Dicty Cloud Toggle with PRO badge */}
-          <div className="flex items-center gap-2 bg-white/[0.03] border border-white/10 px-2.5 py-1.5 rounded-xl">
+          <div
+            title={canUseDictyCloud ? undefined : "Sign in to a Dicty account with cloud access to use this."}
+            className="flex items-center gap-2 bg-white/[0.03] border border-white/10 px-2.5 py-1.5 rounded-xl"
+          >
             <div className="flex items-center gap-1.5 text-xs text-white/70 font-medium">
               <Cloud className="w-3.5 h-3.5 text-white/50" />
               <span>Use Dicty Cloud</span>
@@ -1406,6 +1395,7 @@ export const ModelsView: React.FC = () => {
               size="sm"
               checked={useDictyCloud}
               onChange={setUseDictyCloud}
+              disabled={!canUseDictyCloud && !useDictyCloud}
               ariaLabel="Use Dicty Cloud"
             />
           </div>
@@ -1617,10 +1607,10 @@ export const ModelsView: React.FC = () => {
 
           {/* Subtitle: Local Text Models (GGUF) */}
           <div className="text-[10px] font-bold uppercase tracking-wider text-white/40 px-2 pt-1">
-            Local Text Models (Downloadable GGUF)
+            Local Text Models
           </div>
           <div className="space-y-0.5">
-            {localTextModels.map((m) => renderModelRow(m))}
+            <LocalTextModels />
           </div>
 
           {/* Subtitle: Cloud Text Models with PRO badge & Explore 400+ Models button */}
@@ -2011,7 +2001,7 @@ export const ModelsView: React.FC = () => {
       <OpenRouterExplorerModal
         isOpen={showOpenRouterExplorer}
         onClose={() => setShowOpenRouterExplorer(false)}
-        selectedModelId={activeModelId}
+        selectedModelId={textModel.model}
         onSelectModel={(modelId, modelName) => {
           const exists =
             modelsList.some((m) => m.id === modelId) ||
@@ -2031,9 +2021,7 @@ export const ModelsView: React.FC = () => {
             };
             setCustomCloudModels((prev) => [newCustomModel, ...prev]);
           }
-          setActiveModelId(modelId);
-          localStorage.setItem("dicty_active_model", modelId);
-          activateSpeechModel(modelId, modelId);
+          chooseCloudTextModel(modelId);
         }}
       />
     </div>
