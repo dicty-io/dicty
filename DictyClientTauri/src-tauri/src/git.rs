@@ -105,26 +105,33 @@ pub fn find_env_token(provider: &str) -> Option<String> {
 
     for path in &candidates {
         if let Ok(content) = std::fs::read_to_string(path) {
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('#') || !trimmed.contains('=') {
-                    continue;
-                }
-                if let Some((k, v)) = trimmed.split_once('=') {
-                    let key = k.trim();
-                    for name in var_names {
-                        if key.eq_ignore_ascii_case(name) {
-                            let cleaned = clean_token(v);
-                            if !cleaned.is_empty() {
-                                return Some(cleaned);
-                            }
-                        }
+            if let Some(token) = find_token_in_env_file(&content, var_names) {
+                return Some(token);
+            }
+        }
+    }
+
+    None
+}
+
+fn find_token_in_env_file(content: &str, var_names: &[&str]) -> Option<String> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || !trimmed.contains('=') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            for name in var_names {
+                if key.eq_ignore_ascii_case(name) {
+                    let cleaned = clean_token(v);
+                    if !cleaned.is_empty() {
+                        return Some(cleaned);
                     }
                 }
             }
         }
     }
-
     None
 }
 
@@ -628,6 +635,21 @@ pub struct HostsStatus {
     pub rogue_entries: Vec<String>,
 }
 
+/// Hosts file lines that send GitHub to an address that can't be GitHub
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn find_rogue_hosts_entries(content: &str) -> Vec<String> {
+    content
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with('#')
+                && (trimmed.contains("github.com") || trimmed.contains("api.github.com") || trimmed.contains("codeload.github.com"))
+                && (trimmed.starts_with("8.8.4.4") || trimmed.starts_with("127.0.0.1") || trimmed.starts_with("0.0.0.0"))
+        })
+        .map(|s| s.trim().to_string())
+        .collect()
+}
+
 /// Check if Windows hosts file contains rogue entries that poison github.com / api.github.com
 #[tauri::command]
 pub fn check_github_hosts_status() -> HostsStatus {
@@ -637,16 +659,7 @@ pub fn check_github_hosts_status() -> HostsStatus {
         let hosts_path = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
         if hosts_path.exists() {
             if let Ok(content) = std::fs::read_to_string(hosts_path) {
-                let rogue: Vec<String> = content
-                    .lines()
-                    .filter(|line| {
-                        let trimmed = line.trim();
-                        !trimmed.starts_with('#')
-                            && (trimmed.contains("github.com") || trimmed.contains("api.github.com") || trimmed.contains("codeload.github.com"))
-                            && (trimmed.starts_with("8.8.4.4") || trimmed.starts_with("127.0.0.1") || trimmed.starts_with("0.0.0.0"))
-                    })
-                    .map(|s| s.trim().to_string())
-                    .collect();
+                let rogue = find_rogue_hosts_entries(&content);
 
                 return HostsStatus {
                     has_rogue_entries: !rogue.is_empty(),
@@ -903,23 +916,21 @@ mod tests {
     }
 
     #[test]
-    fn test_find_env_token() {
-        let tok = find_env_token("github");
-        assert!(tok.is_some());
-        let val = tok.unwrap();
-        assert!(val.starts_with("github_pat_"));
+    fn test_find_token_in_env_file() {
+        let content = "# GITHUB_TOKEN=old\nOTHER=1\nGITHUB_TOKEN=\"github_pat_123\"\n";
+        assert_eq!(
+            find_token_in_env_file(content, &["GITHUB_TOKEN", "GH_TOKEN"]).as_deref(),
+            Some("github_pat_123")
+        );
+        assert_eq!(find_token_in_env_file(content, &["GITLAB_TOKEN"]), None);
     }
 
     #[test]
-    fn test_check_github_hosts_status() {
-        let status = check_github_hosts_status();
-        // On the current Windows test machine, it should detect the 8.8.4.4 rogue entries
-        #[cfg(target_os = "windows")]
-        {
-            assert!(status.has_rogue_entries);
-            assert!(status.rogue_entries.iter().any(|e| e.contains("api.github.com")));
-        }
+    fn test_find_rogue_hosts_entries() {
+        let content = "# 8.8.4.4 github.com\n127.0.0.1 localhost\n  8.8.4.4 api.github.com\n140.82.121.4 github.com\n";
+        assert_eq!(
+            find_rogue_hosts_entries(content),
+            vec!["8.8.4.4 api.github.com".to_string()]
+        );
     }
 }
-
-
