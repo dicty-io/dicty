@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 const NOTHING_SELECTED: &str =
     "No text is selected. Select some text first, then press the read-aloud shortcut.";
@@ -112,8 +112,20 @@ pub async fn set_player_visible(
     if was_active {
         return Ok(None);
     }
+    let shown = show_player(&app, &player, x.zip(y));
+    if shown.is_err() {
+        // Otherwise the next text would play without a player on screen.
+        IS_ACTIVE.store(false, Ordering::SeqCst);
+    }
+    shown.map(|_| None)
+}
 
-    let saved = PLAYER_ORIGIN.lock().unwrap().or(x.zip(y));
+fn show_player(
+    app: &AppHandle,
+    player: &WebviewWindow,
+    last_origin: Option<(i32, i32)>,
+) -> Result<(), String> {
+    let saved = PLAYER_ORIGIN.lock().unwrap().or(last_origin);
     // A saved place is only used while its screen is still connected.
     let saved_screen = saved.and_then(|(x, y)| {
         player
@@ -145,7 +157,7 @@ pub async fn set_player_visible(
     let _ = player.set_size(PhysicalSize::new(size.0 as u32, size.1 as u32));
     player.show().map_err(|e| e.to_string())?;
     let _ = player.set_always_on_top(true);
-    Ok(None)
+    Ok(())
 }
 
 #[cfg(test)]
