@@ -17,6 +17,7 @@ import time
 import socket
 import json
 import tarfile
+import zipfile
 import hashlib
 import platform
 import threading
@@ -40,13 +41,22 @@ RUNNER_TAG = "b11840"
 RUNNER_URLS = {
     ("Darwin", "arm64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-macos-arm64.tar.gz",
     ("Darwin", "x86_64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-macos-x64.tar.gz",
+    ("Windows", "AMD64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-win-cpu-x64.zip",
+    ("Windows", "ARM64"): f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNNER_TAG}/llama-{RUNNER_TAG}-bin-win-cpu-arm64.zip",
 }
-# SHA-256 of the pinned runner tarballs (from the GitHub release asset digests).
+# SHA-256 of the pinned runner archives (from the GitHub release asset digests).
 # The runner is an executable, so a download that does not match is discarded.
 RUNNER_SHA256 = {
     ("Darwin", "arm64"): "f24acd73f63f6c54b02dcee483c6d30d71b7b732e216c9215a932268e5c7d6f4",
     ("Darwin", "x86_64"): "7fa0ffca7a0966ab408779481ca6ddf4552ab51c606661dd9b43450db5fa2523",
+    ("Windows", "AMD64"): "f805935dec8a6f527bf3d587419865c1cf486ba6a430dc0381ca97aedf0da034",
+    ("Windows", "ARM64"): "9bfdb90329cd190c8286e5e53ed74391f8455c7cf7a6370725817440dd7ff085",
 }
+RUNNER_SIZES = {
+    ("Windows", "AMD64"): 24_156_518,
+    ("Windows", "ARM64"): 12_781_980,
+}
+RUNNER_EXE = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 
 # Multi-Model Catalog for On-Device SLM
 LOCAL_MODELS: Dict[str, Dict[str, Any]] = {
@@ -274,7 +284,12 @@ def kill_all_orphans() -> None:
 
 def get_llama_binary_path() -> Optional[str]:
     """Finds downloaded llama-server executable and verifies dynamic library bundle is intact."""
-    custom_bin = os.path.join(LLAMA_DIR, "llama-server")
+    custom_bin = os.path.join(LLAMA_DIR, RUNNER_EXE)
+    if sys.platform == "win32":
+        # The .exe is unpacked last, so when it is there its .dll files are too.
+        if os.path.isfile(custom_bin):
+            return custom_bin
+        return shutil.which("llama-server")
     common_dylib = os.path.join(LLAMA_DIR, "libllama-common.0.dylib")
     if os.path.isfile(custom_bin) and os.access(custom_bin, os.X_OK) and os.path.isfile(common_dylib):
         return custom_bin
@@ -670,6 +685,20 @@ def _download_file(url: str, dest_path: str, stage_name: str, base_offset: int, 
     return True
 
 
+def _unpack_windows_runner(zip_path: str) -> None:
+    """Unpacks llama-server.exe and the libraries it loads, without any folders.
+
+    The archive also holds many other tools, which Dicty doesn't use."""
+    with zipfile.ZipFile(zip_path) as archive:
+        members = {os.path.basename(name): name for name in archive.namelist()}
+        if RUNNER_EXE not in members:
+            raise RuntimeError(f"{RUNNER_EXE} is missing in the downloaded runner.")
+        libraries = [name for name in members if name.lower().endswith(".dll")]
+        for name in libraries + [RUNNER_EXE]:
+            with archive.open(members[name]) as source, open(os.path.join(LLAMA_DIR, name), "wb") as target:
+                shutil.copyfileobj(source, target)
+
+
 def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
     """Background worker that downloads the runner and model, unpacks, and starts server."""
     global _install_state
@@ -687,7 +716,7 @@ def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
             runner_url = RUNNER_URLS.get(("Darwin", "arm64"))
             runner_sha256 = RUNNER_SHA256.get(("Darwin", "arm64"))
 
-        runner_size = 16_500_000
+        runner_size = RUNNER_SIZES.get(key, 16_500_000)
         model_size = model_info["size_bytes"]
         needs_runner = get_llama_binary_path() is None
         target_model_file = os.path.join(MODELS_DIR, model_info["filename"])
@@ -712,7 +741,8 @@ def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
             if not runner_url:
                 raise RuntimeError(f"No precompiled llama-server runner available for {plat} {arch}.")
 
-            tar_path = os.path.join(BIN_DIR, "llama_runner.tar.gz")
+            is_zip = runner_url.endswith(".zip")
+            tar_path = os.path.join(BIN_DIR, "llama_runner.zip" if is_zip else "llama_runner.tar.gz")
             print(f"[*] Downloading llama runner from {runner_url}...")
             ok = _download_file(runner_url, tar_path, "downloading_runner", downloaded_accum, total_size,
                                 expected_sha256=runner_sha256)
@@ -722,12 +752,15 @@ def _run_installer_task(target_model_id: str = DEFAULT_MODEL_ID) -> None:
             downloaded_accum += runner_size
             print("[*] Unpacking llama-server runner...")
             os.makedirs(LLAMA_DIR, exist_ok=True)
-            with tarfile.open(tar_path, "r:gz") as tar:
-                for member in tar.getmembers():
-                    member_basename = os.path.basename(member.name)
-                    if member_basename:
-                        member.name = member_basename
-                        tar.extract(member, path=LLAMA_DIR)
+            if is_zip:
+                _unpack_windows_runner(tar_path)
+            else:
+                with tarfile.open(tar_path, "r:gz") as tar:
+                    for member in tar.getmembers():
+                        member_basename = os.path.basename(member.name)
+                        if member_basename:
+                            member.name = member_basename
+                            tar.extract(member, path=LLAMA_DIR)
 
             try:
                 os.remove(tar_path)
