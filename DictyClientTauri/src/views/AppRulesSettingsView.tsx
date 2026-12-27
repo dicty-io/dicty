@@ -182,7 +182,7 @@ export const AppRulesSettingsView: React.FC = () => {
   };
 
   // Override scope toggle
-  const handleScopeChange = async (override_scope: "recording" | "until_switched_back") => {
+  const handleScopeChange = async (override_scope: "recording" | "manual") => {
     setSettings((prev) => ({ ...prev, override_scope }));
     try {
       await engineApi.updateAppRulesSettings({ override_scope });
@@ -385,9 +385,9 @@ export const AppRulesSettingsView: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => handleScopeChange("until_switched_back")}
+                  onClick={() => handleScopeChange("manual")}
                   className={`flex flex-col p-3 rounded-xl border text-left transition-all ${
-                    settings.override_scope === "until_switched_back"
+                    settings.override_scope === "manual"
                       ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200 shadow-sm"
                       : "bg-white/5 border-white/10 text-white/70 hover:bg-white/10"
                   }`}

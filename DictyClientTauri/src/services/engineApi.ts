@@ -706,7 +706,7 @@ export const engineApi = {
   async updateAppRulesSettings(settings: {
     enabled?: boolean;
     fallback_mode_id?: string;
-    override_scope?: 'recording' | 'until_switched_back';
+    override_scope?: 'recording' | 'manual';
     prompt_to_learn?: boolean;
   }) {
     const res = await engineFetch(`/app-rules/settings`, {
