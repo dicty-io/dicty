@@ -151,7 +151,9 @@ async def security_origin_check(request: Request, call_next):
             status_code=403,
             content={"error": "Forbidden: Cross-origin access from external web pages is prohibited."}
         )
-    if sec_fetch_site == "cross-site":
+    # WebView2 marks every engine request of the Windows app as cross-site, so an allowed
+    # origin wins. A page can't fake its origin; without one, cross-site is blocked.
+    if sec_fetch_site == "cross-site" and not origin:
         return JSONResponse(
             status_code=403,
             content={"error": "Forbidden: Cross-site access from browser is prohibited."}

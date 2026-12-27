@@ -65,7 +65,11 @@ export const MermaidDiagram: React.FC<{ code: string }> = ({ code }) => {
   };
 
   return (
-    <div className="my-2.5 rounded-xl border border-white/15 bg-black/30 overflow-hidden shadow-md">
+    // Clicks here, also in the viewer, must not open or close the card around the document.
+    <div
+      className="my-2.5 rounded-xl border border-white/15 bg-black/30 overflow-hidden shadow-md"
+      onClick={(event) => event.stopPropagation()}
+    >
       <div className="px-3 py-1.5 bg-white/[0.05] border-b border-white/10 flex items-center gap-3 text-[11px]">
         <span className="flex-1 flex items-center gap-1.5 text-white/60 font-semibold">
           <Workflow className="w-3 h-3 text-[#87B996]" />

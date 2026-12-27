@@ -71,6 +71,7 @@ export const ReadAloudPlayer: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
+  const isRecordingRef = useRef(false);
   /// The speed is already in the audio. Only a change after that is added on top.
   const renderedSpeedRef = useRef(1);
 
@@ -149,7 +150,16 @@ export const ReadAloudPlayer: React.FC = () => {
         renderedSpeedRef.current = options.speed;
         audio.src = audioUrlRef.current;
         audio.defaultPlaybackRate = readAloudSettings.get().speed / options.speed;
-        await audio.play();
+        // The microphone would record the voice. It waits until the user presses play.
+        if (isRecordingRef.current) {
+          change("paused");
+          return;
+        }
+        await audio.play().catch((err) => {
+          // A recording that started right now paused it.
+          if (err?.name !== "AbortError") throw err;
+          if (requestRef.current === controller) change("paused");
+        });
       } catch (err) {
         // A newer request, or the user, stopped this one.
         if (requestRef.current !== controller) return;
@@ -178,7 +188,9 @@ export const ReadAloudPlayer: React.FC = () => {
     on<null>("dicty:read-aloud-stop", stop);
     // Otherwise the microphone picks up the voice.
     on<{ is_recording?: boolean }>("dicty:recording-state-changed", (payload) => {
-      if (payload?.is_recording) audioRef.current?.pause();
+      if (typeof payload?.is_recording !== "boolean") return;
+      isRecordingRef.current = payload.is_recording;
+      if (payload.is_recording) audioRef.current?.pause();
     });
     return () => {
       stopped = true;

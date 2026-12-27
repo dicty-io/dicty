@@ -265,7 +265,11 @@ class HistoryManager:
 
     def clear_all(self):
         with self.lock:
-            data = self.get_all()
+            # Not get_all(): it takes the same lock and would wait for itself.
+            try:
+                data = self._read_data()
+            except Exception:
+                data = []
             for r in data:
                 for track in ("audio_file", "audio_file_mic", "audio_file_sys"):
                     path = r.get(track, "")

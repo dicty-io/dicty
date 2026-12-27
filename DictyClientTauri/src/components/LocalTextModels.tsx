@@ -99,8 +99,10 @@ export const LocalTextModels: React.FC = () => {
     } catch {
       // Reported below.
     }
-    if (!isDone) setError(failure);
+    // An install that didn't start has no result to wait for.
+    if (!isDone && path.endsWith("/install")) wasInstallingRef.current = false;
     await refresh();
+    if (!isDone) setError(failure);
     return isDone;
   };
 

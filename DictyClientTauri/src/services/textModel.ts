@@ -127,7 +127,8 @@ export async function pushProviderKeys(): Promise<void> {
 export function startProviderKeySync(): () => void {
   let stopped = false;
   (async () => {
-    for (let attempt = 0; attempt < 15 && !stopped; attempt++) {
+    // The first start of the engine can take minutes.
+    while (!stopped) {
       try {
         await pushProviderKeys();
         return;

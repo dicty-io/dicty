@@ -5,7 +5,9 @@ Unit tests for the Offline Formatting Add-on and its engine endpoints.
 """
 import _bootstrap  # noqa: F401
 import os
+import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -49,6 +51,27 @@ class TestLocalLLMAddon(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             data = resp.json()
             self.assertEqual(data["status"], "uninstalled")
+
+    def test_every_runner_has_a_checksum(self):
+        self.assertEqual(set(local_llm.RUNNER_URLS), set(local_llm.RUNNER_SHA256))
+        self.assertIn(("Windows", "AMD64"), local_llm.RUNNER_URLS)
+
+    def test_windows_runner_is_unpacked_without_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            zip_path = os.path.join(folder, "runner.zip")
+            with zipfile.ZipFile(zip_path, "w") as archive:
+                archive.writestr("build/llama-server.exe", b"server")
+                archive.writestr("build/ggml.dll", b"library")
+                archive.writestr("build/llama-bench.exe", b"tool")
+            target = os.path.join(folder, "llama")
+            os.makedirs(target)
+            with patch.object(local_llm, "LLAMA_DIR", target), \
+                    patch.object(local_llm, "RUNNER_EXE", "llama-server.exe"), \
+                    patch.object(local_llm.sys, "platform", "win32"):
+                local_llm._unpack_windows_runner(zip_path)
+                self.assertEqual(sorted(os.listdir(target)), ["ggml.dll", "llama-server.exe"])
+                self.assertEqual(
+                    local_llm.get_llama_binary_path(), os.path.join(target, "llama-server.exe"))
 
     def test_pid_file_lifecycle(self):
         test_pid = 999999

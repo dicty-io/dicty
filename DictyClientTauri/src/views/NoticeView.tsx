@@ -38,7 +38,7 @@ function modelName(id: string | undefined, fallback: string): string {
 
 function cloudMessage({ model, model_name, reason, provider, local_model }: CloudFallback): string {
   const cloud = model_name || modelName(model, "The cloud model");
-  const local = modelName(local_model, "the local model");
+  const local = modelName(local_model, "a local model");
   if (reason === "not_logged_in") {
     return `${cloud} needs Dicty Cloud: sign in to use it. Using ${local} on this PC until then.`;
   }
@@ -87,6 +87,8 @@ export const NoticeView: React.FC = () => {
   const currentRef = useRef<Notice | null>(null);
   const queueRef = useRef<Notice[]>([]);
   const isBusyRef = useRef(false);
+  const windowRef = useRef<Promise<unknown>>(Promise.resolve());
+  const isSavingRef = useRef(false);
   const shownCloudRef = useRef(new Set<string>());
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [isHovered, setIsHovered] = useState(false);
@@ -159,7 +161,7 @@ export const NoticeView: React.FC = () => {
       queueRef.current = queueRef.current.filter((notice) => notice.kind !== "vocabulary");
       if (currentRef.current?.kind === "vocabulary") showNext();
     });
-    on<{ is_recording?: boolean; status?: string }>("dicty:recording-state-changed", (p) => {
+    on<{ is_recording?: boolean; status?: string; error?: string }>("dicty:recording-state-changed", (p) => {
       const wasBusy = isBusyRef.current;
       isBusyRef.current = p?.is_recording === true || p?.status === "processing";
       if (isBusyRef.current && !wasBusy) {
@@ -167,6 +169,9 @@ export const NoticeView: React.FC = () => {
         const shown = currentRef.current;
         if (shown && isQuestion(shown)) queueRef.current.unshift(shown);
         show(null);
+      } else if (p?.error) {
+        console.warn("The recording failed:", p.error);
+        add({ kind: "error", message: "The recording couldn't be processed. Please try again." });
       } else if (!isBusyRef.current && !currentRef.current) {
         showNext();
       }
@@ -181,7 +186,10 @@ export const NoticeView: React.FC = () => {
   // The window is as high as the text needs, and gone when there is nothing to say.
   useLayoutEffect(() => {
     const height = cardRef.current ? cardRef.current.offsetHeight + 12 : 0;
-    invoke("set_notice_visible", { visible: !!current, height }).catch(() => {});
+    // One after the other, so that a late "hide" can't close a newer notice.
+    windowRef.current = windowRef.current
+      .then(() => invoke("set_notice_visible", { visible: !!current, height }))
+      .catch(() => {});
   }, [current]);
 
   useEffect(() => {
@@ -192,12 +200,21 @@ export const NoticeView: React.FC = () => {
 
   if (!current) return null;
 
-  const run = (request: Promise<unknown>) => {
-    request.catch((err) => {
+  const run = async (request: () => Promise<unknown>) => {
+    if (isSavingRef.current) return;
+    isSavingRef.current = true;
+    try {
+      await request();
+      // Something else may have pushed the question aside in the meantime.
+      queueRef.current = queueRef.current.filter((notice) => notice !== current);
+      if (currentRef.current === current) showNext();
+    } catch (err) {
       console.warn("Failed to save the answer:", err);
+      // The question comes back after this, so the user can try again.
       add({ kind: "error", message: "Dicty couldn't save that. Please try again." });
-    });
-    showNext();
+    } finally {
+      isSavingRef.current = false;
+    }
   };
   const openPage = (page: string) => {
     invoke("open_main_page", { page }).catch(() => {});
@@ -244,11 +261,11 @@ export const NoticeView: React.FC = () => {
       );
       actions = (
         <>
-          <PrimaryButton onClick={() => run(engineApi.acceptAppRuleSuggestion(appId, modeId, appName))}>
+          <PrimaryButton onClick={() => run(() => engineApi.acceptAppRuleSuggestion(appId, modeId, appName))}>
             Yes
           </PrimaryButton>
           <SecondaryButton onClick={showNext}>Not now</SecondaryButton>
-          <QuietButton onClick={() => run(engineApi.suppressAppRuleSuggestion(appId))}>
+          <QuietButton onClick={() => run(() => engineApi.suppressAppRuleSuggestion(appId))}>
             Don't ask for this app
           </QuietButton>
         </>
@@ -265,11 +282,11 @@ export const NoticeView: React.FC = () => {
       );
       actions = (
         <>
-          <PrimaryButton onClick={() => run(engineApi.acceptLearnedWord(heard, corrected))}>Add</PrimaryButton>
-          <SecondaryButton onClick={() => run(engineApi.dismissLearnedWord(heard, corrected, false))}>
+          <PrimaryButton onClick={() => run(() => engineApi.acceptLearnedWord(heard, corrected))}>Add</PrimaryButton>
+          <SecondaryButton onClick={() => run(() => engineApi.dismissLearnedWord(heard, corrected, false))}>
             Not now
           </SecondaryButton>
-          <QuietButton onClick={() => run(engineApi.dismissLearnedWord(heard, corrected, true))}>Never</QuietButton>
+          <QuietButton onClick={() => run(() => engineApi.dismissLearnedWord(heard, corrected, true))}>Never</QuietButton>
         </>
       );
       break;
