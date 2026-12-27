@@ -34,6 +34,16 @@ FunctionEnd
   nsExec::Exec 'taskkill /F /IM Dicty.exe /T'
   nsExec::Exec 'taskkill /F /IM dicty-client-tauri.exe /T'
   Sleep 1000
+
+  ; The installer writes over the old engine but leaves the files that the new one no
+  ; longer has. Only _internal goes: next to it the engine keeps its .env. A file that is
+  ; in use stays, and the new files are written all the same.
+  ${If} $INSTDIR != ""
+  ${AndIf} ${FileExists} "$INSTDIR\resources\dicty_engine\dicty_engine.exe"
+    DetailPrint "Removing the old engine's program files..."
+    RMDir /r "$INSTDIR\resources\dicty_engine\_internal"
+    ClearErrors
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
