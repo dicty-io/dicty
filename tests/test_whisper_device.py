@@ -1,5 +1,8 @@
+import types
 import unittest
 from unittest.mock import MagicMock, patch
+
+import numpy  # noqa: F401
 
 import _bootstrap  # noqa: F401
 
@@ -26,6 +29,73 @@ class WhisperDeviceTests(unittest.TestCase):
         with patch("sys.platform", "win32"), \
                 patch("ctypes.WinDLL", side_effect=OSError("not found"), create=True):
             self.assertFalse(transcribe_service.is_cublas_available())
+
+class CudaFallbackTests(unittest.TestCase):
+    """The card is found, but loading a model or running it there fails."""
+
+    def setUp(self):
+        self.loads = []       # devices, in the order models were loaded
+        self.runs = []        # (device, is the user's recording)
+        self.fail_load = False
+        self.good_cuda_runs = 0
+        test = self
+
+        class Model:
+            def __init__(self, size, device, compute_type, cpu_threads):
+                test.loads.append(device)
+                if device == "cuda" and test.fail_load:
+                    raise RuntimeError("CUDA driver version is insufficient")
+                self.model = types.SimpleNamespace(device=device)
+
+            def transcribe(self, audio, **kwargs):
+                test.runs.append((self.model.device, isinstance(audio, str)))
+
+                def segments():
+                    if self.model.device == "cuda":
+                        if test.good_cuda_runs <= 0:
+                            raise RuntimeError("CUDA failed with error out of memory")
+                        test.good_cuda_runs -= 1
+                    yield types.SimpleNamespace(start=0, end=1, text=" Hello.")
+                return segments(), None
+
+        for p in (
+            patch.dict("sys.modules", {"faster_whisper": types.SimpleNamespace(WhisperModel=Model)}),
+            patch.object(transcribe_service, "_faster_whisper_cache", {}),
+            patch.object(transcribe_service, "_abandoned_models", []),
+            patch.object(transcribe_service, "_cuda_failed", False),
+            patch.object(transcribe_service, "setup_nvidia_cuda_dlls"),
+            patch.object(transcribe_service, "is_cublas_available", return_value=True),
+            patch.object(transcribe_service, "is_nvidia_gpu_available", return_value=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.service = transcribe_service.TranscribeService()
+
+    def transcribe(self, model="tiny"):
+        return self.service.transcribe_faster_whisper("a.wav", model_name=model)
+
+    def assert_stays_on_the_cpu(self):
+        self.assertEqual(self.service.last_device, "cpu")
+        self.assertEqual(self.transcribe("small"), "Hello.")
+        self.assertEqual(self.loads.count("cuda"), 1)
+
+    def test_loading_fails(self):
+        self.fail_load = True
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assert_stays_on_the_cpu()
+
+    def test_first_run_fails_before_the_recording_is_used(self):
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assertNotIn(("cuda", True), self.runs)
+        self.assert_stays_on_the_cpu()
+
+    def test_later_run_fails(self):
+        self.good_cuda_runs = 2
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assertEqual(self.service.last_device, "cuda")
+        self.assertEqual(self.transcribe(), "Hello.")
+        self.assertEqual(self.runs.count(("cuda", True)), 2)
+        self.assert_stays_on_the_cpu()
 
 
 if __name__ == "__main__":

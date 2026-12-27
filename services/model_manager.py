@@ -653,18 +653,8 @@ class ModelManager:
                 # immediately and the UI can reflect 100% progress.
                 def _prewarm(m_id):
                     try:
-                        from faster_whisper import WhisperModel
                         import transcribe_service
-                        device, compute_type = transcribe_service.get_whisper_device_and_compute_type()
-                        cpu_threads = min(8, os.cpu_count() or 4) if device == "cpu" else 4
-                        fw_key = m_id
-                        transcribe_service._faster_whisper_cache[fw_key] = WhisperModel(
-                            fw_key,
-                            device=device,
-                            compute_type=compute_type,
-                            cpu_threads=cpu_threads
-                        )
-                        print(f"[+] Pre-warmed faster-whisper model '{fw_key}' on {device.upper()} ({compute_type}).")
+                        transcribe_service.prewarm_faster_whisper(m_id)
                     except Exception as warm_err:
                         print(f"[*] Model pre-warm skipped: {warm_err}")
 
