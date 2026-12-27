@@ -1,3 +1,33 @@
+; Up to 1.1.18, uninstalling Dicty also deleted the user's history, settings and
+; downloaded models. The installer page for an existing installation suggests
+; "Uninstall before installing", so running a newer installer by hand would wipe them.
+; For those versions this skips the page and updates in place, with the same options
+; as the Update button in the app.
+!define DICTY_LAST_WIPING_VERSION "1.1.18"
+!define MUI_CUSTOMFUNCTION_GUIINIT DictyKeepUserData
+
+Function DictyKeepUserData
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Dicty" "DisplayVersion"
+  ${If} $0 == ""
+    Return
+  ${EndIf}
+  ${VersionCompare} "$0" "${DICTY_LAST_WIPING_VERSION}" $1
+  ${If} $1 = 1
+    Return
+  ${EndIf}
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "Dicty $0 is installed and will be updated.$\r$\n$\r$\nYour history, settings and downloaded models are kept. Dicty closes during the update and opens again afterwards." IDOK update
+  Quit
+  update:
+  Exec '"$EXEPATH" /P /R /UPDATE'
+  Quit
+FunctionEnd
+
 !macro NSIS_HOOK_PREINSTALL
   DetailPrint "Terminating existing Dicty processes..."
   nsExec::Exec 'taskkill /F /IM dicty_engine.exe /T'

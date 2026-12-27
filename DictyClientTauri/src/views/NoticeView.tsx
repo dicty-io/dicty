@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertCircle, BookA, CloudAlert, Sparkles } from "lucide-react";
+import { AlertCircle, BookA, CloudAlert, DownloadCloud, Sparkles } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { engineApi } from "../services/engineApi";
@@ -11,7 +11,8 @@ type Notice =
   | { kind: "cloud"; fallback: CloudFallback }
   | { kind: "app_rule"; appId: string; appName: string; modeId: string }
   | { kind: "vocabulary"; heard: string; corrected: string }
-  | { kind: "learning_offer" };
+  | { kind: "learning_offer" }
+  | { kind: "update"; version: string };
 
 /// How long an unanswered notice stays. The cloud one explains a setup problem.
 const VISIBLE_MS: Record<Notice["kind"], number> = {
@@ -20,6 +21,7 @@ const VISIBLE_MS: Record<Notice["kind"], number> = {
   app_rule: 15000,
   vocabulary: 15000,
   learning_offer: 15000,
+  update: 30000,
 };
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -156,6 +158,9 @@ export const NoticeView: React.FC = () => {
       if (p?.heard && p.corrected) add({ kind: "vocabulary", heard: p.heard, corrected: p.corrected });
     });
     on<null>("dicty:learning-offer", () => add({ kind: "learning_offer" }));
+    on<{ version?: string }>("dicty:update-available", (p) => {
+      if (p?.version) add({ kind: "update", version: p.version });
+    });
     // Turning learning off also withdraws what it wanted to suggest.
     on<null>("dicty:learning-stopped", () => {
       queueRef.current = queueRef.current.filter((notice) => notice.kind !== "vocabulary");
@@ -302,6 +307,27 @@ export const NoticeView: React.FC = () => {
         <>
           <PrimaryButton onClick={() => answer(true)}>Turn on</PrimaryButton>
           <SecondaryButton onClick={() => answer(false)}>No thanks</SecondaryButton>
+        </>
+      );
+      break;
+    }
+    case "update": {
+      const { version } = current;
+      const update = () => {
+        emit("dicty:update-now", { version }).catch(() => {});
+        // Shows the progress, and what went wrong if it fails.
+        openPage("updates");
+      };
+      icon = <DownloadCloud className="w-4 h-4 text-white/85" />;
+      text = (
+        <>
+          <strong>Dicty {current.version}</strong> is available. Your data is kept.
+        </>
+      );
+      actions = (
+        <>
+          <PrimaryButton onClick={update}>Update now</PrimaryButton>
+          <SecondaryButton onClick={showNext}>Later</SecondaryButton>
         </>
       );
       break;

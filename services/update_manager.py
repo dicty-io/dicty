@@ -116,6 +116,120 @@ def _windows_signature(path: str):
     except Exception:
         return None
 
+# Ends Dicty, runs the downloaded installer and starts Dicty again. The paths come from
+# the environment: a batch file is read in another code page than Python writes, which
+# broke the update for user names with letters outside ASCII.
+WINDOWS_UPDATE_SCRIPT = r'''@echo off
+set "LOGFILE=%TEMP%\dicty_update.log"
+call :main >> "%LOGFILE%" 2>&1
+(goto) 2>nul & del "%~f0"
+exit /b
+
+:main
+echo ===================================================
+echo [*] Dicty Windows Update started at %DATE% %TIME%
+echo [*] Installer: %DICTY_INSTALLER%
+echo [*] Waiting 2 seconds for engine to initiate shutdown...
+ping 127.0.0.1 -n 3 > nul
+
+echo [*] Terminating any remaining Dicty processes...
+:: Do NOT use /T to prevent terminating updater or unrelated child processes
+taskkill /F /IM "dicty-client-tauri.exe" >nul 2>&1
+taskkill /F /IM "Dicty.exe" >nul 2>&1
+taskkill /F /IM "dicty_engine.exe" >nul 2>&1
+for /f %%p in ('type "%DICTY_WHISPER_PID_FILE%" 2^>nul') do taskkill /F /PID %%p >nul 2>&1
+ping 127.0.0.1 -n 2 > nul
+
+echo [*] Launching installer in passive update mode...
+del /f /q "%DICTY_UPDATE_RESULT%" >nul 2>&1
+start /wait "" "%DICTY_INSTALLER%" /P /UPDATE
+set "INSTALL_EXIT=%ERRORLEVEL%"
+echo [*] Installer exited with code %INSTALL_EXIT%
+
+if "%INSTALL_EXIT%"=="0" (
+    echo [+] Update installation completed successfully.
+    echo [*] Cleaning up installer...
+    del /f /q "%DICTY_INSTALLER%" >nul 2>&1
+) else (
+    echo [-] Error: Installer failed with code %INSTALL_EXIT%. Leaving installer at "%DICTY_INSTALLER%" for inspection.
+    >"%DICTY_UPDATE_RESULT%" echo %INSTALL_EXIT%
+)
+
+:: Dicty was closed for the update, so it also comes back when the update failed.
+ping 127.0.0.1 -n 2 > nul
+echo [*] Relaunching Dicty...
+if exist "%DICTY_APP%" (
+    start "" "%DICTY_APP%"
+    echo [+] Launched "%DICTY_APP%"
+) else if exist "%LOCALAPPDATA%\Dicty\dicty-client-tauri.exe" (
+    start "" "%LOCALAPPDATA%\Dicty\dicty-client-tauri.exe"
+    echo [+] Launched %LOCALAPPDATA%\Dicty\dicty-client-tauri.exe
+) else if exist "%LOCALAPPDATA%\Dicty\Dicty.exe" (
+    start "" "%LOCALAPPDATA%\Dicty\Dicty.exe"
+    echo [+] Launched %LOCALAPPDATA%\Dicty\Dicty.exe
+) else if exist "%LOCALAPPDATA%\Programs\Dicty\dicty-client-tauri.exe" (
+    start "" "%LOCALAPPDATA%\Programs\Dicty\dicty-client-tauri.exe"
+    echo [+] Launched %LOCALAPPDATA%\Programs\Dicty\dicty-client-tauri.exe
+) else if exist "%LOCALAPPDATA%\Programs\Dicty\Dicty.exe" (
+    start "" "%LOCALAPPDATA%\Programs\Dicty\Dicty.exe"
+    echo [+] Launched %LOCALAPPDATA%\Programs\Dicty\Dicty.exe
+) else if exist "%ProgramFiles%\Dicty\dicty-client-tauri.exe" (
+    start "" "%ProgramFiles%\Dicty\dicty-client-tauri.exe"
+    echo [+] Launched %ProgramFiles%\Dicty\dicty-client-tauri.exe
+) else if exist "%ProgramFiles%\Dicty\Dicty.exe" (
+    start "" "%ProgramFiles%\Dicty\Dicty.exe"
+    echo [+] Launched %ProgramFiles%\Dicty\Dicty.exe
+) else (
+    echo [-] Error: Dicty executable not found to relaunch!
+)
+exit /b
+'''
+
+
+def _update_result_path() -> str:
+    """The update script leaves the installer's exit code here when it failed."""
+    return os.path.join(tempfile.gettempdir(), "dicty_update_result.txt")
+
+
+def take_install_error():
+    """What went wrong in the last installation, told once. None when nothing did."""
+    path = _update_result_path()
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            code = f.read().strip()
+        os.remove(path)
+    except OSError:
+        return None
+    return f"The update couldn't be installed (code {code[:12]}). Your data is unchanged. Please try again."
+
+
+def _installed_app_path() -> str:
+    """The app this engine was installed with, or "" when it runs on its own."""
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    for _ in range(4):
+        app = os.path.join(folder, "dicty-client-tauri.exe")
+        if os.path.isfile(app):
+            return app
+        folder = os.path.dirname(folder)
+    return ""
+
+
+def _windows_update_environment(installer_path: str, whisper_pid_file: str) -> dict:
+    """Environment for the update script and the Dicty it starts again.
+
+    What the old app and PyInstaller set for this engine must not reach the new one.
+    """
+    env = {
+        name: value for name, value in os.environ.items()
+        if not name.upper().startswith(("_PYI_", "_MEIPASS", "DICTY_SESSION_TOKEN"))
+    }
+    env["DICTY_INSTALLER"] = installer_path
+    env["DICTY_WHISPER_PID_FILE"] = whisper_pid_file
+    env["DICTY_UPDATE_RESULT"] = _update_result_path()
+    env["DICTY_APP"] = _installed_app_path()
+    return env
+
+
 def parse_semver(v_str: str):
     if not v_str:
         return (0, 0, 0, 0)
@@ -643,66 +757,9 @@ echo "[+] Done."
             elif self.os_type == "Windows":
                 script_path = os.path.join(temp_dir, "dicty_updater.bat")
                 from local_whisper import PID_FILE as ws_pid_file_win
-                with open(script_path, "w") as f:
-                    f.write(f'''@echo off
-set "LOGFILE=%TEMP%\\dicty_update.log"
-call :main >> "%LOGFILE%" 2>&1
-(goto) 2>nul & del "%~f0"
-exit /b
-
-:main
-echo ===================================================
-echo [*] Dicty Windows Update started at %DATE% %TIME%
-echo [*] Installer: {download_path}
-echo [*] Waiting 2 seconds for engine to initiate shutdown...
-ping 127.0.0.1 -n 3 > nul
-
-echo [*] Terminating any remaining Dicty processes...
-:: Do NOT use /T to prevent terminating updater or unrelated child processes
-taskkill /F /IM "dicty-client-tauri.exe" >nul 2>&1
-taskkill /F /IM "Dicty.exe" >nul 2>&1
-taskkill /F /IM "dicty_engine.exe" >nul 2>&1
-for /f %%p in ('type "{ws_pid_file_win}" 2^>nul') do taskkill /F /PID %%p >nul 2>&1
-ping 127.0.0.1 -n 2 > nul
-
-echo [*] Launching installer in passive update mode...
-start /wait "" "{download_path}" /P /UPDATE
-set "INSTALL_EXIT=%ERRORLEVEL%"
-echo [*] Installer exited with code %INSTALL_EXIT%
-
-if "%INSTALL_EXIT%"=="0" (
-    echo [+] Update installation completed successfully.
-    echo [*] Cleaning up installer...
-    del /f /q "{download_path}" >nul 2>&1
-    ping 127.0.0.1 -n 2 > nul
-    echo [*] Relaunching Dicty...
-    if exist "%LOCALAPPDATA%\\Dicty\\dicty-client-tauri.exe" (
-        start "" "%LOCALAPPDATA%\\Dicty\\dicty-client-tauri.exe"
-        echo [+] Launched %LOCALAPPDATA%\\Dicty\\dicty-client-tauri.exe
-    ) else if exist "%LOCALAPPDATA%\\Dicty\\Dicty.exe" (
-        start "" "%LOCALAPPDATA%\\Dicty\\Dicty.exe"
-        echo [+] Launched %LOCALAPPDATA%\\Dicty\\Dicty.exe
-    ) else if exist "%LOCALAPPDATA%\\Programs\\Dicty\\dicty-client-tauri.exe" (
-        start "" "%LOCALAPPDATA%\\Programs\\Dicty\\dicty-client-tauri.exe"
-        echo [+] Launched %LOCALAPPDATA%\\Programs\\Dicty\\dicty-client-tauri.exe
-    ) else if exist "%LOCALAPPDATA%\\Programs\\Dicty\\Dicty.exe" (
-        start "" "%LOCALAPPDATA%\\Programs\\Dicty\\Dicty.exe"
-        echo [+] Launched %LOCALAPPDATA%\\Programs\\Dicty\\Dicty.exe
-    ) else if exist "%ProgramFiles%\\Dicty\\dicty-client-tauri.exe" (
-        start "" "%ProgramFiles%\\Dicty\\dicty-client-tauri.exe"
-        echo [+] Launched %ProgramFiles%\\Dicty\\dicty-client-tauri.exe
-    ) else if exist "%ProgramFiles%\\Dicty\\Dicty.exe" (
-        start "" "%ProgramFiles%\\Dicty\\Dicty.exe"
-        echo [+] Launched %ProgramFiles%\\Dicty\\Dicty.exe
-    ) else (
-        echo [-] Error: Dicty executable not found to relaunch!
-    )
-) else (
-    echo [-] Error: Installer failed with code %INSTALL_EXIT%. Leaving installer at {download_path} for inspection.
-)
-exit /b
-''')
-                kwargs = {}
+                with open(script_path, "w", encoding="ascii") as f:
+                    f.write(WINDOWS_UPDATE_SCRIPT)
+                kwargs = {"env": _windows_update_environment(download_path, ws_pid_file_win)}
                 if sys.platform == "win32":
                     # DETACHED_PROCESS (0x8) | CREATE_NEW_PROCESS_GROUP (0x200)
                     kwargs["creationflags"] = 0x00000008 | 0x00000200

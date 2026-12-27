@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { engineApi } from "../services/engineApi";
 import { invoke } from "@tauri-apps/api/core";
-import { openExternalUrl } from "../utils/browser";
+import { applyUpdate, useUpdateState } from "../services/updateService";
 
 interface UpdateInfo {
   has_update: boolean;
@@ -67,8 +67,7 @@ export const UpdatesView: React.FC = () => {
   const repo = "dicty-io/dicty";
   const [githubToken] = useState(() => localStorage.getItem("githubToken") || "");
   const [isChecking, setIsChecking] = useState(false);
-  const [isApplying, setIsApplying] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState(0);
+  const { isApplying, progress: downloadProgress, error: applyError } = useUpdateState();
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastCheckedTime, setLastCheckedTime] = useState<string | null>(() => {
@@ -277,49 +276,8 @@ export const UpdatesView: React.FC = () => {
       });
   }, []);
 
-  const handleApplyUpdate = async () => {
-    if (!updateInfo) return;
-    setIsApplying(true);
-    setDownloadProgress(0);
-
-    try {
-      if (updateInfo.download_url) {
-        let backendApplied = false;
-        try {
-          const applyRes = await engineApi.applyUpdate(updateInfo.download_url, updateInfo.asset_name || undefined);
-          if (applyRes?.status === "success" || applyRes?.success) {
-            backendApplied = true;
-            const interval = setInterval(async () => {
-              try {
-                const prog = await engineApi.getUpdateProgress();
-                if (prog?.progress !== undefined) {
-                  setDownloadProgress(prog.progress);
-                  if (prog.progress >= 100) {
-                    clearInterval(interval);
-                  }
-                }
-              } catch {
-                clearInterval(interval);
-              }
-            }, 800);
-          }
-        } catch (engineErr) {
-          console.warn("Local engine could not apply update directly, falling back to browser download:", engineErr);
-        }
-
-        if (!backendApplied) {
-          // If backend engine couldn't handle download, open installer URL in browser directly
-          openExternalUrl(updateInfo.download_url);
-          setIsApplying(false);
-        }
-      } else if (updateInfo.html_url) {
-        openExternalUrl(updateInfo.html_url);
-        setIsApplying(false);
-      }
-    } catch (err: any) {
-      setErrorMsg(err?.message || "Failed to initiate update.");
-      setIsApplying(false);
-    }
+  const handleApplyUpdate = () => {
+    if (updateInfo?.download_url) applyUpdate(updateInfo.download_url, updateInfo.asset_name);
   };
 
   return (
@@ -397,25 +355,35 @@ export const UpdatesView: React.FC = () => {
                 </div>
               </div>
             ) : updateInfo.download_url ? (
-              <div className="flex items-center justify-center gap-3 pt-1">
-                <button
-                  onClick={handleApplyUpdate}
-                  className="px-5 py-2.5 rounded-xl bg-[#5D6658] hover:bg-[#6e7968] text-white text-xs font-semibold shadow-md shadow-[#5D6658]/25 transition-all flex items-center gap-2"
-                >
-                  <DownloadCloud className="w-4 h-4" />
-                  <span>Update & Relaunch</span>
-                </button>
-                {updateInfo.html_url && (
-                  <a
-                    href={updateInfo.html_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3.5 py-2.5 rounded-xl text-white/50 hover:text-white text-xs font-medium transition-colors flex items-center gap-1.5"
-                  >
-                    <span>View on GitHub</span>
-                    <ExternalLink className="w-3 h-3 text-white/40" />
-                  </a>
+              <div className="space-y-3 pt-1">
+                {applyError && (
+                  <p role="alert" className="text-xs text-red-400">
+                    {applyError}
+                  </p>
                 )}
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    onClick={handleApplyUpdate}
+                    className="px-5 py-2.5 rounded-xl bg-[#5D6658] hover:bg-[#6e7968] text-white text-xs font-semibold shadow-md shadow-[#5D6658]/25 transition-all flex items-center gap-2"
+                  >
+                    <DownloadCloud className="w-4 h-4" />
+                    <span>Update & Relaunch</span>
+                  </button>
+                  {updateInfo.html_url && (
+                    <a
+                      href={updateInfo.html_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3.5 py-2.5 rounded-xl text-white/50 hover:text-white text-xs font-medium transition-colors flex items-center gap-1.5"
+                    >
+                      <span>View on GitHub</span>
+                      <ExternalLink className="w-3 h-3 text-white/40" />
+                    </a>
+                  )}
+                </div>
+                <p className="text-[11px] text-white/40">
+                  Dicty closes and opens again. Your history, settings and models are kept.
+                </p>
               </div>
             ) : (
               <div className="flex flex-col items-center gap-2.5 pt-1">

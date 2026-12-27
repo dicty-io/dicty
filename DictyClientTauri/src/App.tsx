@@ -27,6 +27,7 @@ import { startDictationSettingsSync } from "./services/dictationSettings";
 import { startDesktopSettingsSync } from "./services/desktopSettings";
 import { startTrayMenuSync } from "./services/trayMenu";
 import { startAppThemeSync } from "./services/themeService";
+import { startUpdateChecks } from "./services/updateService";
 import { getStoredShortcuts, registerShortcuts } from "./services/shortcuts";
 import { startProviderKeySync, syncTextModel } from "./services/textModel";
 import { syncStoredSoundConfig } from "./services/soundEffects";
@@ -156,6 +157,7 @@ export default function App() {
       startTrayMenuSync(),
       startAppThemeSync(),
       startProviderKeySync(),
+      startUpdateChecks(),
     ];
     return () => stops.forEach((stop) => stop());
   }, []);
