@@ -4,6 +4,11 @@
 
 :root {
   --ui-ink: 255 255 255;
+  /* Insights charts: told apart by people with color blindness too */
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-neutral: #6b7078;
   --ui-page: #121418;
   --app-accent: #87B996;
   --app-accent-rgb: 135, 185, 150;
@@ -203,6 +208,10 @@ input[type="range"].accent-\[\#87b996\],
    ------------------------------------------------------------------ */
 html.theme-light {
   --ui-ink: 24 24 27;
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-neutral: #b4b6ba;
   --ui-page: #F5F5F3;
   color-scheme: light;
 }

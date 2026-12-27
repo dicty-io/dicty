@@ -22,6 +22,7 @@ import {
   Download,
 } from "lucide-react";
 import { dictationSettings, uniqueDevices, useDictationSettings } from "../services/dictationSettings";
+import { LocalTextModels } from "./LocalTextModels";
 import { engineApi } from "../services/engineApi";
 import { modesStore, useModesStore } from "../services/modesStore";
 import { listen } from "@tauri-apps/api/event";
@@ -388,7 +389,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
         try {
           active = localStorage.getItem("dicty_active_model") || "base.en";
         } catch {}
-        const ids = Array.from(new Set<string>([active, "base.en", "qwen2.5-1.5b-instruct"]));
+        const ids = Array.from(new Set<string>([active, "base.en"]));
         setOfflineModels(
           ids.map((id) => {
             const found = models.find((m: any) => m.id === id);
@@ -888,6 +889,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       </div>
                     );
                   })}
+                  <p className="text-xs text-white/55 pt-1">And one text model, for cleanup and modes:</p>
+                  <div className="-mx-2">
+                    <LocalTextModels />
+                  </div>
                 </div>
               )}
             </div>
