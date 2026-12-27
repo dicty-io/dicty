@@ -243,6 +243,12 @@ pub fn place_overlay(app: &AppHandle) {
         })
         .collect();
 
+    // This waits for the main thread, which may itself be waiting for the lock.
+    let cursor = app
+        .cursor_position()
+        .map(|position| (position.x as i32, position.y as i32))
+        .unwrap_or_default();
+
     let mut placement = PLACEMENT.lock().unwrap();
     // A saved place is only used while its screen is still connected.
     let freeform = placement
@@ -254,10 +260,6 @@ pub fn place_overlay(app: &AppHandle) {
                 .find(|(area, _)| area.contains(x + DRAG_THRESHOLD, y + DRAG_THRESHOLD))
                 .map(|(area, scale)| (*area, *scale, (x, y)))
         });
-    let cursor = app
-        .cursor_position()
-        .map(|position| (position.x as i32, position.y as i32))
-        .unwrap_or_default();
     let (area, scale) = match freeform {
         Some((area, scale, _)) => (area, scale),
         None => {
