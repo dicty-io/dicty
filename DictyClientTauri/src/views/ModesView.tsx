@@ -240,9 +240,9 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
     [state]
   );
 
-  const activateProfile = useCallback((profile: ProfileItem) => {
+  const activateProfile = useCallback((profile: ProfileItem, isUserPick = true) => {
     setActiveProfileId(profile.id);
-    activateStoredProfile(profile);
+    activateStoredProfile(profile, isUserPick);
   }, []);
 
   const createMode = useCallback(
@@ -297,7 +297,7 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
       const mode = engineModeForProfile(state, profile);
       if (mode?.id) await modesStore.deleteMode(mode.id);
       if (activeProfileId === profile.id && next[0]) {
-        activateProfile(next[0]);
+        activateProfile(next[0], false);
       }
       setSelectedProfileId(null);
     },
