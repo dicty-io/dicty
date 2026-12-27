@@ -38,6 +38,12 @@ import type {
   EngineMode,
   ModeCapability,
 } from "../types/engine";
+import {
+  activateProfile as activateStoredProfile,
+  OPTION_TO_ENGINE,
+  STYLE_OPTIONS,
+  syncProfileToRust,
+} from "../services/activeProfile";
 import type { ActiveTab } from "../components/Navigation";
 import {
   type ProfileItem,
@@ -105,26 +111,6 @@ const slugify = (value: string): string =>
 
 // Style picker options. Ids are the client's legacy style ids so the local
 // profile (which the recording pipeline reads) keeps the same value.
-const STYLE_OPTIONS: { id: string; label: string; hint: string }[] = [
-  { id: "raw", label: "Exact words", hint: "Keeps every word." },
-  { id: "punctuation_fast", label: "Clean punctuation", hint: "Adds commas and periods." },
-  { id: "message", label: "Chat message", hint: "Short lines for chat." },
-  { id: "email", label: "Email", hint: "Greeting and closing." },
-  { id: "note", label: "Notes", hint: "Short bullet points." },
-  { id: "book", label: "Book", hint: "Full paragraphs." },
-  { id: "custom", label: "Custom", hint: "Your own instructions." },
-];
-
-const OPTION_TO_ENGINE: Record<string, string> = {
-  raw: "exact",
-  punctuation_fast: "clean",
-  message: "message",
-  email: "email",
-  note: "note",
-  book: "note",
-  custom: "message",
-};
-
 const STYLE_EXAMPLES: Record<string, { before: string; after: string }> = {
   raw: {
     before: "so um I think we should ship it",
@@ -215,6 +201,8 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
       try {
         const stored = localStorage.getItem("dicty_active_profile");
         if (stored) setActiveProfileId(stored);
+        // The tray menu can change the style of a mode.
+        setProfiles(getStoredProfiles());
       } catch {
         // Ignore storage restrictions.
       }
@@ -226,21 +214,6 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
   const saveProfiles = useCallback((next: ProfileItem[]) => {
     setProfiles(next);
     saveStoredProfiles(next);
-  }, []);
-
-  const syncProfileToRust = useCallback((profile: ProfileItem) => {
-    if (profile.whisperModel) {
-      invoke("set_profile_model", { profileId: profile.id, modelId: profile.whisperModel }).catch(() => {});
-    }
-    if (profile.formatStyle) {
-      invoke("set_profile_format_style", { profileId: profile.id, formatStyle: profile.formatStyle }).catch(() => {});
-    }
-    if (profile.customPrompt !== undefined) {
-      invoke("set_profile_custom_prompt", { profileId: profile.id, customPrompt: profile.customPrompt || "" }).catch(() => {});
-    }
-    if (profile.tags) {
-      invoke("set_profile_tags", { profileId: profile.id, tags: profile.tags }).catch(() => {});
-    }
   }, []);
 
   const updateProfile = useCallback(
@@ -256,7 +229,7 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
         engineApi.setActiveModel(updated.whisperModel).catch(() => {});
       }
     },
-    [profiles, saveProfiles, syncProfileToRust, activeProfileId]
+    [profiles, saveProfiles, activeProfileId]
   );
 
   const updateEngineForProfile = useCallback(
@@ -267,24 +240,10 @@ export const ModesView: React.FC<ModesViewProps> = ({ onNavigateTab }) => {
     [state]
   );
 
-  const activateProfile = useCallback(
-    (profile: ProfileItem) => {
-      setActiveProfileId(profile.id);
-      try {
-        localStorage.setItem("dicty_active_profile", profile.id);
-        if (profile.whisperModel) localStorage.setItem("dicty_active_model", profile.whisperModel);
-      } catch {
-        // Ignore storage restrictions.
-      }
-      syncProfileToRust(profile);
-      if (profile.whisperModel) engineApi.setActiveModel(profile.whisperModel).catch(() => {});
-      invoke("set_active_mode", { profileId: profile.id }).catch(() => {});
-      const mode = engineModeForProfile(state, profile);
-      if (mode?.id) modesStore.setActiveMode(mode.id);
-      window.dispatchEvent(new Event("storage"));
-    },
-    [state, syncProfileToRust]
-  );
+  const activateProfile = useCallback((profile: ProfileItem) => {
+    setActiveProfileId(profile.id);
+    activateStoredProfile(profile);
+  }, []);
 
   const createMode = useCallback(
     async (name: string, kind: string, iconName: string) => {

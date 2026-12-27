@@ -3,6 +3,8 @@
 @tailwind utilities;
 
 :root {
+  --ui-ink: 255 255 255;
+  --ui-page: #121418;
   --app-accent: #87B996;
   --app-accent-rgb: 135, 185, 150;
   --app-accent-active: #5D6658;
@@ -94,7 +96,7 @@ input[type="range"].accent-\[\#87b996\],
     width: 100%;
     height: 100%;
     background-color: #121418;
-    color: #FFFFFF;
+    color: rgb(var(--ui-ink));
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     user-select: none;
     -webkit-user-select: none;
@@ -107,6 +109,11 @@ input[type="range"].accent-\[\#87b996\],
   }
 }
 
+/* A spaced parent (space-y-*) must not push a dialog's backdrop down */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
+
 /* Custom Scrollbars to match macOS/Dicty aesthetic */
 ::-webkit-scrollbar {
   width: 6px;
@@ -116,26 +123,26 @@ input[type="range"].accent-\[\#87b996\],
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgb(var(--ui-ink) / 0.15);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgb(var(--ui-ink) / 0.25);
 }
 
 /* Dicty Glassmorphic Card */
 .dicty-card {
-  background-color: rgba(255, 255, 255, 0.04);
+  background-color: rgb(var(--ui-ink) / 0.04);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgb(var(--ui-ink) / 0.08);
   border-radius: 12px;
   transition: all 0.15s ease-in-out;
 }
 
 .dicty-card:hover {
-  background-color: rgba(255, 255, 255, 0.07);
-  border-color: rgba(255, 255, 255, 0.12);
+  background-color: rgb(var(--ui-ink) / 0.07);
+  border-color: rgb(var(--ui-ink) / 0.12);
 }
 
 .dicty-card-active {
@@ -151,3 +158,95 @@ input[type="range"].accent-\[\#87b996\],
   border: 1px solid rgba(255, 255, 255, 0.15);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
+
+/* The theme cards in Preferences show both themes, whichever one is on */
+.theme-preview-dark {
+  --ui-ink: 255 255 255;
+  background-color: #181B20;
+}
+
+/* ------------------------------------------------------------------
+   Light theme. The views are written for the dark one: "white" is the
+   ink colour for text, borders and tints, so it turns dark here. The
+   rules below handle what does not follow from that.
+   ------------------------------------------------------------------ */
+html.theme-light {
+  --ui-ink: 24 24 27;
+  --ui-page: #F5F5F3;
+  color-scheme: light;
+}
+
+html.theme-light,
+html.theme-light body,
+html.theme-light [class*="bg-[#121418]" i] {
+  background-color: #F5F5F3;
+}
+
+/* Raised surfaces: menus, dialogs, dropdown options */
+html.theme-light :is(
+  [class*="bg-[#181b20]" i],
+  [class*="bg-[#1a1d23]" i],
+  [class*="bg-[#1a1d22]" i],
+  [class*="bg-[#1a1d24]" i],
+  [class*="bg-[#1e222b]" i],
+  [class*="bg-[#141716]" i],
+  [class*="bg-[#16181d]" i],
+  [class*="bg-[#13151a]" i],
+  [class*="bg-[#14171a]" i],
+  [class*="bg-[#16191e]" i]
+) {
+  background-color: #FFFFFF;
+}
+
+html.theme-light [class*="from-[#16181d]" i] {
+  --tw-gradient-from: #FFFFFF var(--tw-gradient-from-position);
+}
+
+/* Wells and fields: a black tint is too heavy on a light surface */
+html.theme-light :is(.bg-black\/10, .bg-black\/15, .bg-black\/20, .bg-black\/25, .bg-black\/30, .bg-black\/35, .bg-black\/40) {
+  background-color: rgb(var(--ui-ink) / 0.05);
+}
+
+/* Solid colours keep white text and icons */
+html.theme-light :is(
+  .on-accent,
+  [class~="bg-[#5D6658]"],
+  [class~="bg-[#41493E]"],
+  [class~="bg-[#278C40]"],
+  [class~="bg-[#5A8BA8]"],
+  [class~="from-[#5D6658]"],
+  .bg-indigo-600,
+  .bg-indigo-500,
+  .bg-red-500,
+  .bg-red-600,
+  .bg-rose-500,
+  .bg-rose-600,
+  .bg-emerald-600,
+  .bg-amber-500
+) {
+  --ui-ink: 255 255 255;
+}
+
+/* Black text on the accent: the light theme's accent is dark */
+html.theme-light [class~="bg-[#87B996]"].text-black {
+  color: #FFFFFF;
+}
+html.theme-light [class~="bg-[#87B996]"]:not([class*="/"]) {
+  background-color: var(--app-accent);
+}
+
+/* Switch knobs stay white */
+html.theme-light .rounded-full.bg-white {
+  background-color: #FFFFFF;
+}
+
+/* Pastel text is made for dark surfaces */
+html.theme-light :is([class^="text-emerald-"], [class*=" text-emerald-"], [class^="text-green-"], [class*=" text-green-"]) { color: #047857; }
+html.theme-light :is([class^="text-amber-"], [class*=" text-amber-"], [class^="text-orange-"], [class*=" text-orange-"]) { color: #B45309; }
+html.theme-light :is([class^="text-red-"], [class*=" text-red-"]) { color: #B91C1C; }
+html.theme-light :is([class^="text-rose-"], [class*=" text-rose-"]) { color: #BE123C; }
+html.theme-light :is([class^="text-indigo-"], [class*=" text-indigo-"]) { color: #4338CA; }
+html.theme-light :is([class^="text-blue-"], [class*=" text-blue-"], [class^="text-sky-"], [class*=" text-sky-"]) { color: #1D4ED8; }
+html.theme-light :is([class^="text-purple-"], [class*=" text-purple-"]) { color: #7E22CE; }
+html.theme-light :is([class*="text-[#5a8ba8]" i], [class*="text-[#a4c4d3]" i], [class*="text-[#8ec3e6]" i]) { color: #2F6480; }
+html.theme-light :is([class*="bg-rose-950"], [class*="bg-red-950"]) { background-color: #FFF1F2; }

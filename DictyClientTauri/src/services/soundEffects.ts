@@ -31,20 +31,109 @@ export const DEFAULT_WINDOWS_SOUNDS: SystemSoundEntry[] = [
 ];
 
 /// Sends the stored sound choices to the native layer, which plays the cues.
-export function syncStoredSoundConfig(): void {
+export async function syncStoredSoundConfig(): Promise<void> {
   const get = (key: string, fallback: string) => localStorage.getItem(key) || fallback;
-  invoke("save_sound_config", {
+  const generation = ++soundConfigGeneration;
+  // One at a time, so that an older choice can't overwrite the file of a newer one.
+  const paths = cueQueue.then(() => Promise.all([nativeCuePath("start"), nativeCuePath("stop")]));
+  cueQueue = paths.catch(() => {});
+  const [startPath, stopPath] = await paths;
+  // A newer choice was made while this one was being prepared.
+  if (generation !== soundConfigGeneration) return;
+  await invoke("save_sound_config", {
     config: {
       sound_feedback: localStorage.getItem("dicty_sound_feedback") !== "false",
       sound_volume: getStoredVolume(),
       start_sound_type: get("dicty_start_sound_type", "Built-in"),
       start_sound_name: get("dicty_start_sound_name", "Speech On"),
-      start_sound_path: get("dicty_start_sound_path", "C:\\Windows\\Media\\Speech On.wav"),
+      start_sound_path: startPath,
       stop_sound_type: get("dicty_stop_sound_type", "Built-in"),
       stop_sound_name: get("dicty_stop_sound_name", "Speech Off"),
-      stop_sound_path: get("dicty_stop_sound_path", "C:\\Windows\\Media\\Speech Off.wav"),
+      stop_sound_path: stopPath,
     },
   }).catch(() => {});
+}
+
+type Cue = "start" | "stop";
+
+let soundConfigGeneration = 0;
+let cueQueue: Promise<unknown> = Promise.resolve();
+
+const DEFAULT_CUE_PATHS: Record<Cue, string> = {
+  start: "C:\\Windows\\Media\\Speech On.wav",
+  stop: "C:\\Windows\\Media\\Speech Off.wav",
+};
+
+const CUE_SAMPLE_RATE = 44100;
+/// A cue is a short signal. Longer files are cut, so they can't run into the dictation.
+const MAX_CUE_SECONDS = 5;
+
+/// What each cue file holds now, so it is only written when the choice changes.
+const writtenCues: Partial<Record<Cue, { source: string; path: string }>> = {};
+
+/// The file the native layer plays. It can only play PCM WAV files, so chimes
+/// and files the user picked are converted first.
+async function nativeCuePath(cue: Cue): Promise<string> {
+  const type = localStorage.getItem(`dicty_${cue}_sound_type`) || "Built-in";
+  const data = localStorage.getItem(`dicty_${cue}_sound_data`) || "";
+  const builtIn = localStorage.getItem(`dicty_${cue}_sound_path`) || DEFAULT_CUE_PATHS[cue];
+  if (type === "Built-in" || type === "None") return builtIn;
+
+  const source = type === "Custom" ? data : "chime";
+  if (!source) return DEFAULT_CUE_PATHS[cue];
+  const written = writtenCues[cue];
+  if (written?.source === source) return written.path;
+  try {
+    const samples = type === "Custom" ? await decodeCue(data) : await renderChime(cue);
+    const path = await invoke<string>("save_cue_sound", encodeWav(samples), { headers: { cue } });
+    writtenCues[cue] = { source, path };
+    return path;
+  } catch (err) {
+    console.warn(`Failed to prepare the ${cue} sound:`, err);
+    return DEFAULT_CUE_PATHS[cue];
+  }
+}
+
+async function decodeCue(dataUrl: string): Promise<Float32Array> {
+  const bytes = await (await fetch(dataUrl)).arrayBuffer();
+  const decoded = await new OfflineAudioContext(1, 1, CUE_SAMPLE_RATE).decodeAudioData(bytes);
+  const length = Math.min(decoded.length, CUE_SAMPLE_RATE * MAX_CUE_SECONDS);
+  const mono = new Float32Array(length);
+  for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
+    const samples = decoded.getChannelData(channel);
+    for (let i = 0; i < length; i++) mono[i] += samples[i] / decoded.numberOfChannels;
+  }
+  return mono;
+}
+
+async function renderChime(cue: Cue): Promise<Float32Array> {
+  const ctx = new OfflineAudioContext(1, Math.round(CUE_SAMPLE_RATE * 0.4), CUE_SAMPLE_RATE);
+  scheduleChime(ctx, cue, 1);
+  return (await ctx.startRendering()).getChannelData(0);
+}
+
+/// 16-bit mono PCM.
+function encodeWav(samples: Float32Array): Uint8Array {
+  const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  const text = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+  };
+  text(0, "RIFF");
+  view.setUint32(4, 36 + samples.length * 2, true);
+  text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, CUE_SAMPLE_RATE, true);
+  view.setUint32(28, CUE_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  text(36, "data");
+  view.setUint32(40, samples.length * 2, true);
+  samples.forEach((sample, i) => {
+    view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 0x7fff, true);
+  });
+  return new Uint8Array(view.buffer);
 }
 
 let audioCtx: AudioContext | null = null;
@@ -76,22 +165,31 @@ export function getStoredVolume(): number {
 }
 
 /**
- * Ascending chime: C5 (523Hz) -> G5 (784Hz) using Web Audio API
+ * Ascending chime for the start: C5 (523Hz) -> G5 (784Hz).
+ * Descending chime for the stop: G5 (784Hz) -> E5 (659Hz) -> C5 (523Hz).
  */
-export function playSynthesizedStartChime(volPercent?: number) {
-  const ctx = getAudioContext();
-  if (!ctx) return;
+const CHIMES: Record<Cue, { gain: number; notes: { freq: number; delay: number; duration: number }[] }> = {
+  start: {
+    gain: 0.22,
+    notes: [
+      { freq: 523.25, delay: 0, duration: 0.12 },
+      { freq: 783.99, delay: 0.08, duration: 0.22 },
+    ],
+  },
+  stop: {
+    gain: 0.18,
+    notes: [
+      { freq: 783.99, delay: 0, duration: 0.09 },
+      { freq: 659.25, delay: 0.06, duration: 0.09 },
+      { freq: 523.25, delay: 0.12, duration: 0.22 },
+    ],
+  },
+};
 
-  const vol = (volPercent ?? getStoredVolume()) / 100;
-  if (vol <= 0) return;
-
-  const now = ctx.currentTime;
-  const notes = [
-    { freq: 523.25, time: now, duration: 0.12 },
-    { freq: 783.99, time: now + 0.08, duration: 0.22 },
-  ];
-
-  notes.forEach(({ freq, time, duration }) => {
+function scheduleChime(ctx: BaseAudioContext, cue: Cue, volume: number) {
+  const { gain: level, notes } = CHIMES[cue];
+  notes.forEach(({ freq, delay, duration }) => {
+    const time = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
 
@@ -99,7 +197,7 @@ export function playSynthesizedStartChime(volPercent?: number) {
     osc.frequency.setValueAtTime(freq, time);
 
     gain.gain.setValueAtTime(0.001, time);
-    gain.gain.exponentialRampToValueAtTime(0.22 * vol, time + 0.02);
+    gain.gain.exponentialRampToValueAtTime(level * volume, time + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
 
     osc.connect(gain);
@@ -110,40 +208,18 @@ export function playSynthesizedStartChime(volPercent?: number) {
   });
 }
 
-/**
- * Descending chime: G5 (784Hz) -> E5 (659Hz) -> C5 (523Hz) using Web Audio API
- */
-export function playSynthesizedStopChime(volPercent?: number) {
+function playChime(cue: Cue, volPercent?: number) {
   const ctx = getAudioContext();
-  if (!ctx) return;
-
   const vol = (volPercent ?? getStoredVolume()) / 100;
-  if (vol <= 0) return;
+  if (ctx && vol > 0) scheduleChime(ctx, cue, vol);
+}
 
-  const now = ctx.currentTime;
-  const notes = [
-    { freq: 783.99, time: now, duration: 0.09 },
-    { freq: 659.25, time: now + 0.06, duration: 0.09 },
-    { freq: 523.25, time: now + 0.12, duration: 0.22 },
-  ];
+export function playSynthesizedStartChime(volPercent?: number) {
+  playChime("start", volPercent);
+}
 
-  notes.forEach(({ freq, time, duration }) => {
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(freq, time);
-
-    gain.gain.setValueAtTime(0.001, time);
-    gain.gain.exponentialRampToValueAtTime(0.18 * vol, time + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(time);
-    osc.stop(time + duration);
-  });
+export function playSynthesizedStopChime(volPercent?: number) {
+  playChime("stop", volPercent);
 }
 
 /**

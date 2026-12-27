@@ -294,6 +294,14 @@ const ESCAPE_HOLD_MS: u128 = 2000;
 /// Shorter presses are ordinary Esc use in other apps and show nothing.
 const ESCAPE_HINT_MS: u128 = 250;
 
+pub fn is_recording() -> bool {
+    IS_RECORDING_LOCAL.load(Ordering::SeqCst)
+}
+
+pub fn is_paused() -> bool {
+    IS_PAUSED_LOCAL.load(Ordering::SeqCst)
+}
+
 fn is_session_recording(session: u64) -> bool {
     SESSION_ID.load(Ordering::SeqCst) == session && IS_RECORDING_LOCAL.load(Ordering::SeqCst)
 }
@@ -304,6 +312,7 @@ fn is_session_active(session: u64) -> bool {
 }
 
 fn hide_overlay(app: &AppHandle) {
+    crate::desktop::remember_overlay_position(app);
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.hide();
     }
@@ -709,6 +718,7 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
                                 }
                             }
                         }
+                        crate::desktop::place_overlay(app);
                         let _ = overlay.show();
                         let _ = overlay.set_always_on_top(true);
                         crate::paste::restore_foreground_window();
@@ -842,6 +852,11 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
             // Cancelled while transcribing. cancel_recording_flow() already updated the UI.
             println!("[*] [DICTATION TRIGGER] Transcript discarded: session was cancelled");
             return;
+        }
+
+        // A mode picked for this recording must not reach the next one, also when it failed.
+        if !matches!(res, Ok(ref resp) if resp.status().is_success()) {
+            clear_recording_override();
         }
 
         match res {
@@ -1116,19 +1131,6 @@ pub async fn toggle_pause(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn cancel_dictation(app: AppHandle) -> Result<(), String> {
     cancel_recording_flow(&app).await;
-    Ok(())
-}
-
-/// Tauri command to resize the overlay window between mini pill and expanded modes
-#[tauri::command]
-pub async fn set_overlay_mode(app: AppHandle, mini: bool) -> Result<(), String> {
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        if mini {
-            let _ = overlay.set_size(tauri::LogicalSize::new(180.0, 48.0));
-        } else {
-            let _ = overlay.set_size(tauri::LogicalSize::new(430.0, 136.0));
-        }
-    }
     Ok(())
 }
 

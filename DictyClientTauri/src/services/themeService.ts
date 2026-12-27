@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 
 export type AccentPreset =
   | "olive"
@@ -97,9 +98,10 @@ export function applyAccentColor(preset: AccentPreset) {
   if (typeof window === "undefined") return;
   const info = ACCENT_PRESETS.find((p) => p.id === preset) || ACCENT_PRESETS[0];
   const root = document.documentElement;
+  const swatch = isLightTheme() ? info.swatchLight : info.swatchDark;
 
-  root.style.setProperty("--app-accent", info.swatchDark);
-  root.style.setProperty("--app-accent-rgb", hexToRgb(info.swatchDark));
+  root.style.setProperty("--app-accent", swatch);
+  root.style.setProperty("--app-accent-rgb", hexToRgb(swatch));
   root.style.setProperty("--app-accent-active", info.activeHex);
   root.style.setProperty("--app-accent-active-rgb", hexToRgb(info.activeHex));
   root.style.setProperty("--app-accent-glow", info.glowRgb);
@@ -140,7 +142,81 @@ export function useAppAccent() {
   };
 }
 
+export type AppTheme = "auto" | "light" | "dark";
+
+const THEME_STORAGE_KEY = "dicty_theme";
+const THEME_CHANGED_EVENT = "dicty:theme-changed";
+const LIGHT_CLASS = "theme-light";
+
+function systemPrefersLight(): MediaQueryList {
+  return window.matchMedia("(prefers-color-scheme: light)");
+}
+
+export function isLightTheme(): boolean {
+  return document.documentElement.classList.contains(LIGHT_CLASS);
+}
+
+/// The recording overlay and the mode switcher float over other apps and are
+/// always dark, like on macOS.
+function isFloatingWindow(): boolean {
+  return /overlay|mode_switcher/.test(window.location.search);
+}
+
+export function getAppTheme(): AppTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "auto" || saved === "light") return saved;
+  } catch {}
+  return "dark";
+}
+
+function applyAppTheme() {
+  const theme = getAppTheme();
+  const isLight =
+    !isFloatingWindow() && (theme === "light" || (theme === "auto" && systemPrefersLight().matches));
+  document.documentElement.classList.toggle(LIGHT_CLASS, isLight);
+  // The accent has a darker shade for light backgrounds.
+  applyAccentColor(getActiveAccent());
+  window.dispatchEvent(new Event(THEME_CHANGED_EVENT));
+}
+
+export function setAppTheme(theme: AppTheme) {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {}
+  applyAppTheme();
+  invoke("set_app_theme", { theme }).catch(() => {});
+}
+
+/// Follows Windows and colours the title bar. Call once, from the main window.
+export function startAppThemeSync(): () => void {
+  invoke("set_app_theme", { theme: getAppTheme() }).catch(() => {});
+  const query = systemPrefersLight();
+  query.addEventListener("change", applyAppTheme);
+  return () => query.removeEventListener("change", applyAppTheme);
+}
+
+export function useAppTheme() {
+  const [theme, setThemeState] = useState<AppTheme>(getAppTheme);
+  const [isLight, setIsLight] = useState(isLightTheme);
+
+  useEffect(() => {
+    const sync = () => {
+      setThemeState(getAppTheme());
+      setIsLight(isLightTheme());
+    };
+    window.addEventListener(THEME_CHANGED_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(THEME_CHANGED_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  return { theme, isLight, setTheme: setAppTheme };
+}
+
 // Auto-initialize on module load in browser
 if (typeof window !== "undefined") {
-  applyAccentColor(getActiveAccent());
+  applyAppTheme();
 }

@@ -22,7 +22,7 @@
         "decorations": true,
         "transparent": false,
         "center": true,
-        "visible": true
+        "visible": false
       },
       {
         "label": "overlay",

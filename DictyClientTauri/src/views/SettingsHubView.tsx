@@ -130,7 +130,7 @@ export const SettingsHubView: React.FC<SettingsHubViewProps> = ({ initialSubTab 
                 <div className="relative">
                   <Icon
                     style={{
-                      color: isSelected ? accentInfo.swatchDark : undefined,
+                      color: isSelected ? "var(--app-accent)" : undefined,
                     }}
                     className={`w-4 h-4 mb-1 transition-colors ${isSelected ? "" : "text-white/60"
                       }`}

@@ -18,19 +18,36 @@ import { DictationPlaybackSettings } from "../components/DictationPlaybackSettin
 import { ToggleSwitch } from "../components/ToggleSwitch";
 import { engineApi } from "../services/engineApi";
 import {
+  getOverlayDock,
+  getShowInTaskbar,
+  setOverlayDock,
+  setShowInTaskbar as applyShowInTaskbar,
+  type OverlayDock,
+} from "../services/desktopSettings";
+import {
+  getModeColor,
+  getShowModeIndicator,
+  setModeColor,
+  setShowModeIndicator,
+  type OverlayMode,
+} from "../services/overlayAppearance";
+import {
   getAvailableSystemSounds,
   playSoundPreview,
+  syncStoredSoundConfig,
   SystemSoundEntry,
   DEFAULT_WINDOWS_SOUNDS,
 } from "../services/soundEffects";
 import {
   ACCENT_PRESETS,
   useAppAccent,
+  useAppTheme,
+  type AppTheme,
 } from "../services/themeService";
 
 interface ThemeCardProps {
   title: string;
-  theme: "auto" | "light" | "dark";
+  theme: AppTheme;
   isSelected: boolean;
   onSelect: () => void;
 }
@@ -65,7 +82,7 @@ const ThemeCard: React.FC<ThemeCardProps> = ({ title, theme, isSelected, onSelec
                 <div className="w-4 h-1 rounded bg-black/15" />
               </div>
             </div>
-            <div className="w-1/2 h-full bg-[#181B20] p-2 flex flex-col justify-between border-l border-black/20">
+            <div className="theme-preview-dark w-1/2 h-full p-2 flex flex-col justify-between border-l border-black/20">
               <div className="flex items-center justify-end gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-white/20" />
               </div>
@@ -88,7 +105,7 @@ const ThemeCard: React.FC<ThemeCardProps> = ({ title, theme, isSelected, onSelec
             </div>
           </div>
         ) : (
-          <div className="absolute inset-0 bg-[#181B20] p-2 flex flex-col justify-between">
+          <div className="theme-preview-dark absolute inset-0 p-2 flex flex-col justify-between">
             <div className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-red-500/80" />
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500/80" />
@@ -138,43 +155,47 @@ const ColorPickerPill: React.FC<{
 };
 
 export const PreferencesView: React.FC = () => {
-  const [theme, setTheme] = useState<"auto" | "light" | "dark">(() => {
-    return (localStorage.getItem("dicty_theme") as "auto" | "light" | "dark") || "dark";
-  });
+  const { theme, setTheme, isLight } = useAppTheme();
   const { accent: activeAccent, setAccent: handleAccentSelect } = useAppAccent();
-  const [showInTaskbar, setShowInTaskbar] = useState(() => {
-    return localStorage.getItem("dicty_show_in_taskbar") !== "false";
-  });
-  const [dockIconTheme, setDockIconTheme] = useState(() => {
-    return localStorage.getItem("dicty_dock_icon_theme") || "system";
-  });
-  const [launchOnStartup, setLaunchOnStartup] = useState(() => {
-    return localStorage.getItem("dicty_launch_on_startup") === "true";
-  });
-  const [showModeLabel, setShowModeLabel] = useState(() => {
-    return localStorage.getItem("dicty_show_mode_label") !== "false";
-  });
-  const [overlayDockPosition, setOverlayDockPosition] = useState(() => {
-    return localStorage.getItem("overlayDockPosition") || "bottom";
-  });
+  const [showInTaskbar, setShowInTaskbar] = useState(getShowInTaskbar);
+  const [launchOnStartup, setLaunchOnStartup] = useState(false);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const [showModeLabel, setShowModeLabel] = useState(getShowModeIndicator);
+  const [overlayDockPosition, setOverlayDockPosition] = useState<OverlayDock>(getOverlayDock);
+  const [modeColors, setModeColors] = useState<Record<OverlayMode, string>>(() => ({
+    dictation: getModeColor("dictation"),
+    librarian: getModeColor("librarian"),
+    meeting: getModeColor("meeting"),
+    focused_meeting: getModeColor("focused_meeting"),
+  }));
 
-  // Mode Accent Colors
-  const [dictationColor, setDictationColor] = useState(() => {
-    const val = localStorage.getItem("dicty_color_dictation");
-    return val === "#4CAF50" || !val ? "#78B18D" : val;
-  });
-  const [librarianColor, setLibrarianColor] = useState(() => {
-    const val = localStorage.getItem("dicty_color_librarian");
-    return val === "#5856D6" || !val ? "#7E8CE0" : val;
-  });
-  const [meetingColor, setMeetingColor] = useState(() => {
-    const val = localStorage.getItem("dicty_color_meeting");
-    return val === "#FF9500" || !val ? "#EAA368" : val;
-  });
-  const [focusedColor, setFocusedColor] = useState(() => {
-    const val = localStorage.getItem("dicty_color_focused");
-    return val === "#FF3B30" || val === "#D946EF" || !val ? "#EB7575" : val;
-  });
+  // Windows keeps the startup entry, and it can be switched off in Task Manager.
+  useEffect(() => {
+    invoke<boolean>("get_launch_on_startup")
+      .then(setLaunchOnStartup)
+      .catch(() => {});
+  }, []);
+
+  // Dragging the overlay changes its position setting.
+  useEffect(() => {
+    const syncDock = () => setOverlayDockPosition(getOverlayDock());
+    window.addEventListener("storage", syncDock);
+    return () => window.removeEventListener("storage", syncDock);
+  }, []);
+
+  const handleLaunchOnStartup = async (enabled: boolean) => {
+    setStartupError(null);
+    try {
+      setLaunchOnStartup(await invoke<boolean>("set_launch_on_startup", { enabled }));
+    } catch (err) {
+      setStartupError(typeof err === "string" ? err : "Windows did not save the startup setting.");
+    }
+  };
+
+  const handleModeColor = (mode: OverlayMode, color: string) => {
+    setModeColor(mode, color);
+    setModeColors((prev) => ({ ...prev, [mode]: color }));
+  };
 
   // Recording Sounds Configuration (1:1 with SwiftUI Appearance.swift SoundsSettingsView)
   const [soundFeedback, setSoundFeedback] = useState(() => {
@@ -243,18 +264,7 @@ export const PreferencesView: React.FC = () => {
     window.dispatchEvent(new Event("storage"));
 
     // Sync configuration to native Rust audio engine for zero-latency shortcut cues
-    invoke("save_sound_config", {
-      config: {
-        sound_feedback: soundFeedback,
-        sound_volume: soundVolume,
-        start_sound_type: startSoundType,
-        start_sound_name: startSoundName,
-        start_sound_path: startSoundPath,
-        stop_sound_type: stopSoundType,
-        stop_sound_name: stopSoundName,
-        stop_sound_path: stopSoundPath,
-      },
-    }).catch(() => {});
+    syncStoredSoundConfig();
   }, [
     soundFeedback,
     soundVolume,
@@ -325,44 +335,42 @@ export const PreferencesView: React.FC = () => {
   const [exportError, setExportError] = useState<string | null>(null);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearedSuccess, setClearedSuccess] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [isClearing, setIsClearing] = useState(false);
+
+  // Anonymous usage statistics. Unknown until the engine answers.
+  const [shareUsage, setShareUsage] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let isShown = true;
+    const load = () =>
+      engineApi
+        .getTelemetrySettings()
+        .then((res) => isShown && setShareUsage(!!res.share_anonymous_usage))
+        .catch(() => {
+          // The engine is still starting.
+          if (isShown) timer = setTimeout(load, 2000);
+        });
+    load();
+    return () => {
+      isShown = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
+
+  const handleShareUsage = async (share: boolean) => {
+    const previous = shareUsage;
+    setShareUsage(share);
+    try {
+      const res = await engineApi.setTelemetrySettings(share);
+      setShareUsage(!!res.share_anonymous_usage);
+    } catch {
+      setShareUsage(previous);
+    }
+  };
 
   // Persistence Effects
-  useEffect(() => {
-    localStorage.setItem("dicty_theme", theme);
-  }, [theme]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_show_in_taskbar", String(showInTaskbar));
-  }, [showInTaskbar]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_dock_icon_theme", dockIconTheme);
-  }, [dockIconTheme]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_launch_on_startup", String(launchOnStartup));
-  }, [launchOnStartup]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_show_mode_label", String(showModeLabel));
-  }, [showModeLabel]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_color_dictation", dictationColor);
-  }, [dictationColor]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_color_librarian", librarianColor);
-  }, [librarianColor]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_color_meeting", meetingColor);
-  }, [meetingColor]);
-
-  useEffect(() => {
-    localStorage.setItem("dicty_color_focused", focusedColor);
-  }, [focusedColor]);
-
   useEffect(() => {
     localStorage.setItem("dicty_retention_window", retentionWindow);
     localStorage.setItem("dicty_scrub_audio", String(scrubAudio));
@@ -415,10 +423,20 @@ export const PreferencesView: React.FC = () => {
     }
   };
 
-  const handleClearAllCache = () => {
+  const handleClearAllCache = async () => {
     setShowClearModal(false);
-    setClearedSuccess(true);
-    setTimeout(() => setClearedSuccess(false), 3000);
+    setClearError(null);
+    setIsClearing(true);
+    try {
+      await engineApi.clearHistory();
+      setClearedSuccess(true);
+      setTimeout(() => setClearedSuccess(false), 3000);
+    } catch (err) {
+      console.warn("Failed to clear the history:", err);
+      setClearError("Nothing was deleted. Check that Dicty's engine is running and try again.");
+    } finally {
+      setIsClearing(false);
+    }
   };
 
   return (
@@ -469,12 +487,12 @@ export const PreferencesView: React.FC = () => {
                   aria-pressed={isSelected}
                   className={`w-7 h-7 rounded-full transition-all flex items-center justify-center relative ${
                     isSelected
-                      ? "ring-2 ring-white ring-offset-2 ring-offset-[#121418] scale-110 shadow-lg"
+                      ? "ring-2 ring-white ring-offset-2 ring-offset-[var(--ui-page)] scale-110 shadow-lg"
                       : "hover:scale-105 opacity-80 hover:opacity-100"
                   }`}
-                  style={{ backgroundColor: preset.swatchDark }}
+                  style={{ backgroundColor: isLight ? preset.swatchLight : preset.swatchDark }}
                 >
-                  {isSelected && <Check className="w-3.5 h-3.5 text-black stroke-[3]" />}
+                  {isSelected && <Check className={`w-3.5 h-3.5 stroke-[3] ${isLight ? "text-[#FFFFFF]" : "text-black"}`} />}
                 </button>
               );
             })}
@@ -487,44 +505,30 @@ export const PreferencesView: React.FC = () => {
 
       <div className="border-t border-white/[0.08]" />
 
-      {/* 2. Dock / Taskbar Integration (1:1 with SwiftUI Appearance.swift) */}
+      {/* 2. Taskbar Integration (Dock Integration in SwiftUI Appearance.swift) */}
       <div className="space-y-3">
         <h3 className="text-base font-semibold text-white tracking-tight">
-          Dock Integration
+          Taskbar
         </h3>
 
         <div className="space-y-1">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-white/90">
-              Show Dicty in Dock
+              Show Dicty in the Taskbar
             </span>
             <ToggleSwitch
               checked={showInTaskbar}
-              onChange={setShowInTaskbar}
-              ariaLabel="Show Dicty in Dock"
+              onChange={(show) => {
+                setShowInTaskbar(show);
+                applyShowInTaskbar(show);
+              }}
+              ariaLabel="Show Dicty in the Taskbar"
             />
           </div>
           <p className="text-xs text-white/50">
-            When disabled, Dicty will only appear in your top menu bar.
+            When disabled, you open Dicty from its icon in the notification area.
           </p>
         </div>
-
-        {showInTaskbar && (
-          <div className="flex items-center justify-between pt-2">
-            <span className="text-xs font-medium text-white/90">
-              Dock Icon Theme
-            </span>
-            <select
-              value={dockIconTheme}
-              onChange={(e) => setDockIconTheme(e.target.value)}
-              className="bg-white/[0.06] hover:bg-white/10 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition-all cursor-pointer w-36"
-            >
-              <option value="system" className="bg-[#181B20] text-white">System</option>
-              <option value="bright" className="bg-[#181B20] text-white">Bright</option>
-              <option value="dark" className="bg-[#181B20] text-white">Dark</option>
-            </select>
-          </div>
-        )}
       </div>
 
       <div className="border-t border-white/[0.08]" />
@@ -542,13 +546,14 @@ export const PreferencesView: React.FC = () => {
             </span>
             <ToggleSwitch
               checked={launchOnStartup}
-              onChange={setLaunchOnStartup}
+              onChange={handleLaunchOnStartup}
               ariaLabel="Launch Dicty on Startup"
             />
           </div>
           <p className="text-xs text-white/50">
-            Automatically open Dicty when your system boots up.
+            Open Dicty in the notification area when you sign in to Windows.
           </p>
+          {startupError && <p className="text-xs text-red-300">{startupError}</p>}
         </div>
       </div>
 
@@ -566,7 +571,10 @@ export const PreferencesView: React.FC = () => {
           </span>
           <ToggleSwitch
             checked={showModeLabel}
-            onChange={setShowModeLabel}
+            onChange={(show) => {
+              setShowModeLabel(show);
+              setShowModeIndicator(show);
+            }}
             ariaLabel="Show Active Mode Indicator"
           />
         </div>
@@ -575,47 +583,48 @@ export const PreferencesView: React.FC = () => {
           <div className="pt-2 space-y-2 w-full">
             <ColorPickerPill
               label="Dictation Mode Color"
-              color={dictationColor}
-              onChange={setDictationColor}
+              color={modeColors.dictation}
+              onChange={(color) => handleModeColor("dictation", color)}
             />
             <ColorPickerPill
               label="Librarian Mode Color"
-              color={librarianColor}
-              onChange={setLibrarianColor}
+              color={modeColors.librarian}
+              onChange={(color) => handleModeColor("librarian", color)}
             />
             <ColorPickerPill
               label="Meeting Mode Color"
-              color={meetingColor}
-              onChange={setMeetingColor}
+              color={modeColors.meeting}
+              onChange={(color) => handleModeColor("meeting", color)}
             />
             <ColorPickerPill
               label="Focused Meeting Color"
-              color={focusedColor}
-              onChange={setFocusedColor}
+              color={modeColors.focused_meeting}
+              onChange={(color) => handleModeColor("focused_meeting", color)}
             />
           </div>
         )}
 
-        {/* HUD Dock Positioning (1:1 with OverlayDockPosition in RecordingOverlay.swift) */}
+        {/* Overlay Positioning (1:1 with OverlayDockPosition in RecordingOverlay.swift) */}
         <div className="flex items-center justify-between pt-1">
           <div>
-            <span className="text-xs font-medium text-white/90">HUD Dock Position</span>
+            <span className="text-xs font-medium text-white/90">Overlay Position</span>
             <p className="text-[11px] text-white/50">
-              Default snap placement for the floating recording companion.
+              Where the recording overlay opens. Drag it to keep it anywhere else.
             </p>
           </div>
           <select
             value={overlayDockPosition}
-            aria-label="HUD Dock Position"
+            aria-label="Overlay Position"
             onChange={(e) => {
-              setOverlayDockPosition(e.target.value);
-              localStorage.setItem("overlayDockPosition", e.target.value);
+              const dock = e.target.value as OverlayDock;
+              setOverlayDockPosition(dock);
+              setOverlayDock(dock);
             }}
-            className="bg-white/[0.06] hover:bg-white/10 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition-all cursor-pointer w-44"
+            className="bg-white/[0.06] hover:bg-white/10 border border-white/15 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none transition-all cursor-pointer w-52"
           >
             <option value="bottom" className="bg-[#181B20] text-white">Bottom Center (Default)</option>
             <option value="top" className="bg-[#181B20] text-white">Top Center</option>
-            <option value="freeform" className="bg-[#181B20] text-white">Freeform (Draggable)</option>
+            <option value="freeform" className="bg-[#181B20] text-white">Where I Leave It</option>
           </select>
         </div>
       </div>
@@ -1028,6 +1037,22 @@ export const PreferencesView: React.FC = () => {
         <p className="text-xs text-white/50 leading-relaxed">
           Package system logs and local performance telemetry (RTF, speaking WPM, engine latency, active model) into a single .zip file to share with developers or analyze performance.
         </p>
+        <div className="flex items-center justify-between gap-6">
+          <div>
+            <span className="text-xs font-semibold text-white block">
+              Share anonymous usage statistics
+            </span>
+            <span className="text-[11px] text-white/50 block mt-0.5 leading-relaxed">
+              Off by default. Sends feature-usage and performance events with a random install ID. Never sends transcripts, audio, your email, or app names.
+            </span>
+          </div>
+          <ToggleSwitch
+            checked={shareUsage === true}
+            onChange={handleShareUsage}
+            disabled={shareUsage === null}
+            ariaLabel="Share anonymous usage statistics"
+          />
+        </div>
         <div className="flex items-center gap-3 pt-1">
           <button
             onClick={handleExportDiagnostics}
@@ -1066,14 +1091,20 @@ export const PreferencesView: React.FC = () => {
         <div className="flex items-center gap-3 pt-1">
           <button
             onClick={() => setShowClearModal(true)}
-            className="px-3.5 py-1.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-medium transition-all shadow-sm flex items-center gap-2"
+            disabled={isClearing}
+            className="px-3.5 py-1.5 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-medium transition-all shadow-sm flex items-center gap-2 disabled:opacity-50"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear All Cache</span>
+            <span>{isClearing ? "Clearing..." : "Clear All Cache"}</span>
           </button>
           {clearedSuccess && (
             <span className="text-xs text-emerald-400 flex items-center gap-1">
               <Check className="w-3.5 h-3.5" /> Cache cleared successfully!
+            </span>
+          )}
+          {clearError && (
+            <span className="text-xs text-rose-400 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5" /> {clearError}
             </span>
           )}
         </div>
