@@ -242,6 +242,8 @@ export function startDictationSettingsSync(): () => void {
         await modesStore.refresh();
         if (modesStore.getSnapshot().loaded) {
           if (!stopped) pushToNative();
+          // Gives the engine's modes the ids of the profiles, for the tray menu too.
+          await modesStore.migrateIfNeeded(getStoredProfiles());
           return;
         }
       } catch {

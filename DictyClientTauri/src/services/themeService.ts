@@ -177,6 +177,7 @@ function applyAppTheme() {
   document.documentElement.classList.toggle(LIGHT_CLASS, isLight);
   // The accent has a darker shade for light backgrounds.
   applyAccentColor(getActiveAccent());
+  window.dispatchEvent(new Event(THEME_CHANGED_EVENT));
 }
 
 export function setAppTheme(theme: AppTheme) {
@@ -184,7 +185,6 @@ export function setAppTheme(theme: AppTheme) {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
   } catch {}
   applyAppTheme();
-  window.dispatchEvent(new Event(THEME_CHANGED_EVENT));
   invoke("set_app_theme", { theme }).catch(() => {});
 }
 
@@ -198,9 +198,13 @@ export function startAppThemeSync(): () => void {
 
 export function useAppTheme() {
   const [theme, setThemeState] = useState<AppTheme>(getAppTheme);
+  const [isLight, setIsLight] = useState(isLightTheme);
 
   useEffect(() => {
-    const sync = () => setThemeState(getAppTheme());
+    const sync = () => {
+      setThemeState(getAppTheme());
+      setIsLight(isLightTheme());
+    };
     window.addEventListener(THEME_CHANGED_EVENT, sync);
     window.addEventListener("storage", sync);
     return () => {
@@ -209,7 +213,7 @@ export function useAppTheme() {
     };
   }, []);
 
-  return { theme, setTheme: setAppTheme };
+  return { theme, isLight, setTheme: setAppTheme };
 }
 
 // Auto-initialize on module load in browser
