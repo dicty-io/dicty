@@ -732,6 +732,8 @@ async fn run_recording_flow(app: &AppHandle, trigger: Trigger) {
         // leave the engine recording with nothing on screen.
         let start_client = engine_http::client(Duration::from_secs(10));
         let start_request = start_client.post(&start_url).query(&start_params);
+        // The read-aloud player pauses, so that its voice isn't recorded.
+        let _ = app.emit("dicty:recording-starting", ());
         match engine_http::send(start_request).await {
             Ok(resp) => {
                 if resp.status().is_success() {
@@ -1826,11 +1828,11 @@ fn apply_shortcuts(app: &AppHandle, keys: ShortcutKeys) -> Vec<ShortcutFailure> 
             if !passes_double_tap(&REQUIRE_DOUBLE_TAP_SPEAK, &LAST_CUSTOM_SPEAK_PRESS_MS) {
                 return;
             }
-            read_aloud::mark_held(true);
+            let press = read_aloud::mark_held(true);
             let h = app_h.clone();
             tauri::async_runtime::spawn(async move {
                 if is_hold {
-                    read_aloud::hold_pressed(&h).await;
+                    read_aloud::hold_pressed(&h, press).await;
                 } else {
                     read_aloud::toggle(&h).await;
                 }

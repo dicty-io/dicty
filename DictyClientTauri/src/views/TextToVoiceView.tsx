@@ -166,8 +166,10 @@ export const TextToVoiceView: React.FC = () => {
     if (engine === settings.engine) return;
     const candidates = voices.filter((voice) => voice.engine === engine);
     const voice = candidates.find((candidate) => candidate.installed) || candidates[0];
+    // Without the list of voices, the engine would keep a voice of the other one.
+    if (!voice) return;
     setLanguage("all");
-    readAloudSettings.update({ engine, ...(voice ? { voice: voice.id } : {}) });
+    readAloudSettings.update({ engine, voice: voice.id });
   };
 
   const listenTo = (voice: Voice) => {

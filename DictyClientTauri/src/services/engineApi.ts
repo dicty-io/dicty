@@ -1,5 +1,6 @@
 // Dicty Engine REST client. All transport/auth details live in engineClient.ts.
 
+import { emit } from "@tauri-apps/api/event";
 import { engineFetch } from "./engineClient";
 
 export const engineApi = {
@@ -15,6 +16,8 @@ export const engineApi = {
     if (params?.device_id && params.device_id !== -1) query.set("device_id", String(params.device_id));
     if (params?.language) query.set("language", params.language);
 
+    // The read-aloud player pauses, so that its voice isn't recorded.
+    emit("dicty:recording-starting").catch(() => {});
     const url = `/recording/start${query.toString() ? `?${query.toString()}` : ""}`;
     const res = await engineFetch(url, { method: "POST" });
     if (!res.ok) {

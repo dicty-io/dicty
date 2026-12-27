@@ -47,8 +47,8 @@ function set(patch: Partial<VoicesState>) {
   listeners.forEach((listener) => listener());
 }
 
-async function fetchStatus(): Promise<any> {
-  const response = await engineFetch("/tts/status");
+async function fetchStatus(signal?: AbortSignal): Promise<any> {
+  const response = await engineFetch("/tts/status", { signal });
   if (!response.ok) throw new Error(`Engine answered ${response.status}`);
   return response.json();
 }
@@ -148,7 +148,8 @@ export function useVoices(): VoicesState {
 /// Asks the engine directly, for the player window. Null when it doesn't answer.
 export async function isVoiceInstalled(voiceId: string): Promise<boolean | null> {
   try {
-    const status = await fetchStatus();
+    // It is asked when something failed, so the engine may hang.
+    const status = await fetchStatus(AbortSignal.timeout(5000));
     const voice = (status.voices || []).find((v: Voice) => v.id === voiceId);
     return voice ? voice.installed === true : null;
   } catch {
