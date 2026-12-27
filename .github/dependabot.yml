@@ -22,6 +22,9 @@ updates:
     ignore:
       - dependency-name: "nvidia-cublas-cu12"
         versions: ["12.9.3.13"]
+      # faster-whisper 1.2.1 can't open audio with av 19 or later.
+      - dependency-name: "av"
+        versions: [">=19"]
       - dependency-name: "numpy"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: "scipy"
