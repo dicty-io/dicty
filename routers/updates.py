@@ -13,7 +13,7 @@ ALLOWED_UPDATE_REPOS = {
 
 
 @router.get("/update/check")
-async def update_check(
+def update_check(
     current_version: str = "1.0.0",
     repo: Optional[str] = None,
     token: Optional[str] = None
