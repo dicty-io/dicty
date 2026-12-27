@@ -8,6 +8,37 @@ const TOKEN_HEADER = "X-Dicty-Token";
 let cachedToken: string | null = null;
 let tokenPromise: Promise<string> | null = null;
 
+const ENGINE_START_LIMIT_MS = 60_000;
+let engineStart: Promise<void> | null = null;
+
+/// The installed engine needs some seconds to start. Until its first answer, all requests
+/// wait here together. Later on an engine that is gone shows its error at once.
+function engineStarted(): Promise<void> {
+  engineStart ??= (async () => {
+    // Counted from when the window was loaded.
+    while (performance.now() < ENGINE_START_LIMIT_MS) {
+      try {
+        // Needs no token. Any answer will do, so it doesn't matter that it can't be read.
+        await fetch(engineUrl("/health"), { mode: "no-cors", cache: "no-store" });
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+  })();
+  return engineStart;
+}
+
+function orAborted(promise: Promise<void>, signal?: AbortSignal | null): Promise<void> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 function notifyAuthFailed(message: string) {
   window.dispatchEvent(
     new CustomEvent("dicty:engine-auth-failed", { detail: { error: message } })
@@ -52,6 +83,8 @@ export async function engineFetch(
   path: string,
   init: RequestInit = {}
 ): Promise<Response> {
+  await orAborted(engineStarted(), init.signal);
+
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await getToken(attempt > 0);
     const headers = new Headers(init.headers);
@@ -107,6 +140,8 @@ function waitForWebSocketHandshake(ws: WebSocket): Promise<"open" | number> {
 }
 
 export async function engineWebSocket(path: string): Promise<WebSocket> {
+  await engineStarted();
+
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await getToken(attempt > 0);
     const ws = new WebSocket(engineWebSocketUrl(path), [
