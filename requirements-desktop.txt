@@ -1,8 +1,8 @@
 -r requirements.txt
-pyside6>=6.12.0
+pyside6>=6.12.1
 qtawesome>=1.4.2
 pyobjc-framework-Cocoa; sys_platform == 'darwin'
 openai-whisper
-coverage>=7.17.3
+coverage>=7.18.0
 
 
