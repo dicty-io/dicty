@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Fast, private AI voice dictation for developers and professionals.</b><br>
-  Sub-300ms latency · Offline by default, cloud optional · Zero subscriptions required.
+  Text in about half a second · Offline by default, cloud optional · Zero subscriptions required.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 Dicty is an open-source, local-first voice dictation app designed for developers, writers, and technical professionals.
 
-Commercial alternatives gate basic functionality behind $10–$20/month subscriptions or send your microphone audio to third-party cloud servers. Dicty transcribes your voice directly on your device using a pre-warmed C++ `whisper.cpp` engine accelerated by Metal GPU in RAM. Spoken words are formatted for your current app and inserted right at your cursor in **under 300 ms**.
+Commercial alternatives gate basic functionality behind $10–$20/month subscriptions or send your microphone audio to third-party cloud servers. Dicty transcribes your voice directly on your device using a pre-warmed C++ `whisper.cpp` engine accelerated by Metal GPU in RAM. Spoken words are formatted for your current app and inserted right at your cursor, usually in **about half a second or less**.
 
 Whether authoring comments in Cursor, answering Slack messages, drafting documentation, or recording meetings, Dicty delivers context-aware dictation with zero cloud dependency.
 
@@ -42,7 +42,6 @@ Whether authoring comments in Cursor, answering Slack messages, drafting documen
 |:---|:---:|:---:|:---:|:---:|
 | **Price** | **Free & Open Source** | $12–$16 / month | $8–$14 / mo or $199 lifetime | Free with macOS |
 | **Offline by Default** | ✅ 100% on-device Metal | ❌ Cloud only | ✅ Local or cloud | ⚠️ Partial (basic STT only) |
-| **End-to-End Latency** | **< 300 ms** | ~600–1,200 ms | ~400–800 ms | ~400–700 ms |
 | **Developer Context (IDEs)** | ✅ camelCase, snake_case | ✅ Supported | ⚠️ Manual prompts | ❌ None |
 | **Custom Snippets & Words** | ✅ Instant (0 ms) | ✅ Cloud sync | ✅ Local | ❌ Basic text replacement |
 | **Meeting Audio (Mic + Loopback)** | ✅ Dual-track separated | ❌ Mic only | ❌ Mic only | ❌ Mic only |
@@ -73,6 +72,8 @@ We measure **end-to-end latency** from the exact moment speech stops to the mome
 | **Apple M1 (8 GB)** | `base.en` (Metal GPU) | **265 ms** | **340 ms** | ~280 MB RAM |
 | **Apple M2 / M3** | `small.en` (Metal GPU) | **380 ms** | **490 ms** | ~620 MB RAM |
 
+The table covers the English-only models. Larger models, long recordings and AI formatting take longer. As an example from everyday use, 13 dictations with the multilingual `small` model on a Mac had a median of 423 ms, and the slowest 10% took 1.5 seconds or more.
+
 ### Reproduce Benchmarks on Your Mac
 
 Dicty logs millisecond timing breakdowns directly to the unified macOS system log:
@@ -89,7 +90,7 @@ curl http://127.0.0.1:8075/metrics/recent
 
 ## Core Capabilities
 
-* **Under 300ms Latency**: The local speech engine stays warm in RAM, avoiding cold-start delays.
+* **Low Latency**: The local speech engine stays warm in RAM, avoiding cold-start delays.
 * **100% On-Device by Default**: Audio processing and transcription happen locally on your Mac's Metal GPU. Zero telemetry required ([Telemetry Policy](docs/telemetry.md)).
 * **App-Aware Formatting**: Dicty senses where you are typing and formats accordingly:
   * **IDEs (Cursor, VS Code, Xcode)**: Identifiers (`camelCase`, `snake_case`), code comments, and docstrings.
@@ -160,7 +161,7 @@ shasum -a 256 -c Dicty.dmg.sha256
 
 ### Windows (Beta)
 
-Pre-built Windows installer packages are currently in development. Windows is supported in **beta by building from source**:
+Windows support is in **beta**. The installer of release 1.1.18 has known problems with offline speech recognition that are already fixed in the source code. Until the next release, please **build from source**:
 
 1. Follow the **[Windows Build from Source](#windows)** steps below.
 2. For complete configuration, Tauri frontend commands, and NVIDIA CUDA acceleration setup, consult the **[Windows Setup Guide](docs/architecture/windows_how_to_run_locally.md)**.
@@ -183,7 +184,7 @@ Dicty operates as three decoupled local processes for stability, low latency, an
 └───────────────┬────────────────┘
                 │ IPC (random localhost port)
 ┌───────────────▼────────────────┐
-│   whisper-server (whisper.cpp) │  C++ Metal GPU server kept warm in RAM (~240ms STT).
+│   whisper-server (whisper.cpp) │  C++ Metal GPU server kept warm in RAM between uses.
 │   Apple Silicon Acceleration   │  Crash-isolated: restarts automatically on model switch.
 └────────────────────────────────┘
 ```

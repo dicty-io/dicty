@@ -15,8 +15,8 @@ Dicty is an open-source, local-first voice dictation application designed with p
    - Clipboard contents
 3. **Anonymized Installation ID**: If telemetry is enabled, events are linked only to a random UUIDv4 (`distinct_id`) generated locally on your machine.
 4. **Transparent & Auditable**: The entire telemetry dispatch code is open source and available for review in:
-   - Client dispatcher: [`DictyClient/Sources/DictyClient/TelemetryClient.swift`](file:///Users/vasiliikazmin/projects/dicty/DictyClient/Sources/DictyClient/TelemetryClient.swift)
-   - Engine telemetry hub: [`services/telemetry_service.py`](file:///Users/vasiliikazmin/projects/dicty/services/telemetry_service.py)
+   - Client dispatcher: [`DictyClient/Sources/DictyClient/TelemetryClient.swift`](../DictyClient/Sources/DictyClient/TelemetryClient.swift)
+   - Engine telemetry hub: [`services/telemetry_service.py`](../services/telemetry_service.py)
 
 ---
 
