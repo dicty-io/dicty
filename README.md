@@ -55,7 +55,7 @@ Whether authoring comments in Cursor, answering Slack messages, drafting documen
    ```bash
    brew install --cask dicty-io/dicty/dicty
    ```
-   *(Or download the latest disk image from **[Releases](https://github.com/dicty-io/dicty/releases/latest)**)*.
+   *(Or download the newest `Dicty.dmg` from **[Releases](https://github.com/dicty-io/dicty/releases)**)*.
 2. **Launch Dicty** and grant **Microphone** and **Accessibility** permissions when prompted.
 3. **Double-tap `Fn`** (or press your configured global shortcut), speak naturally, and watch your words appear instantly in your active app.
 
@@ -135,7 +135,7 @@ brew install --cask dicty-io/dicty/dicty
 ```
 
 #### 2. Download DMG
-1. Download the latest **[Dicty.dmg](https://github.com/dicty-io/dicty/releases/latest)** from GitHub Releases.
+1. Download the latest `Dicty.dmg` from **[GitHub Releases](https://github.com/dicty-io/dicty/releases)**. Some releases are for Windows only: pick the newest one that lists `Dicty.dmg`.
 2. Open the disk image and drag **Dicty.app** into `/Applications`.
 3. Launch Dicty from Applications or Spotlight.
 
@@ -146,12 +146,18 @@ Because Dicty captures microphone audio and automatically pastes text into your 
 
 When prompted on first launch, grant both permissions in **System Settings → Privacy & Security**.
 
-> **Note on Gatekeeper**: If macOS displays an untrusted developer warning ("Dicty cannot be opened because Apple cannot check it for malicious software") when launching a manually downloaded DMG, click **Open Anyway** in **System Settings → Privacy & Security**, or remove the quarantine attribute:
-> ```bash
-> xattr -cr /Applications/Dicty.app
-> ```
+#### 4. First Launch
+Dicty is not notarized by Apple yet, so macOS blocks it the first time you open it. This happens with Homebrew and with the DMG:
+1. Open Dicty. When macOS says it could not verify the app, click **Done**.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Click **Open Anyway** next to the message about Dicty and confirm with your password.
 
-#### 4. Verifying Checksums
+If the button doesn't appear, remove the quarantine flag in Terminal and open Dicty again:
+```bash
+xattr -dr com.apple.quarantine /Applications/Dicty.app
+```
+
+#### 5. Verifying Checksums
 Every GitHub Release publishes a corresponding `.sha256` checksum file (e.g. `Dicty.dmg.sha256`). To verify integrity:
 ```bash
 shasum -a 256 -c Dicty.dmg.sha256
@@ -161,10 +167,10 @@ shasum -a 256 -c Dicty.dmg.sha256
 
 ### Windows (Beta)
 
-Windows support is in **beta**. The installer of release 1.1.18 has known problems with offline speech recognition that are already fixed in the source code. Until the next release, please **build from source**:
+1. Download `Dicty_<version>_x64-setup.exe` from **[GitHub Releases](https://github.com/dicty-io/dicty/releases)**, version 1.1.20 or newer. Version 1.1.18 has known problems with offline speech recognition.
+2. Run the installer. It is not code-signed, so Windows SmartScreen may warn you: click **More info**, then **Run anyway**.
 
-1. Follow the **[Windows Build from Source](#windows)** steps below.
-2. For complete configuration, Tauri frontend commands, and NVIDIA CUDA acceleration setup, consult the **[Windows Setup Guide](docs/architecture/windows_how_to_run_locally.md)**.
+To build from source, or to set up NVIDIA CUDA acceleration, see the **[Windows Setup Guide](docs/architecture/windows_how_to_run_locally.md)**.
 
 ---
 
