@@ -183,6 +183,10 @@ Output:"""
     return text
 
 
+# Shown in History for a recording without words. Never pasted.
+NO_SPEECH_TEXT = "[No speech recognized]"
+
+
 async def process_transcription(
     audio_path: str, 
     mode: str, 
@@ -478,7 +482,7 @@ async def process_transcription(
                 model_name=active_model_id
             )
             if not raw_text or raw_text.strip() == "":
-                raw_text = "[No speech recognized]"
+                raw_text = NO_SPEECH_TEXT
                 speech_error = TranscribeService.last_error
         except Exception as e:
             print(f"[-] Transcription aborted: {e}")
@@ -494,7 +498,10 @@ async def process_transcription(
             target_language = "none"
             enable_self_correction = False
             should_diarize = False
-            
+        elif raw_text == NO_SPEECH_TEXT:
+            # Nothing to correct: the placeholder must reach the check below unchanged.
+            enable_self_correction = False
+
     t_post_0 = time.perf_counter()
     # If not diarization mode with timestamps, normalize single-line flow without
     # splitting words at whisper.cpp's hard line wraps.
@@ -603,12 +610,20 @@ async def process_transcription(
     if not snippet_only and (clean_text in hallucinations or len(clean_text) < 4):
         if dur_max >= 0.8:
             print(f"[*] Audio duration is {dur_max:.1f}s but STT yielded '{raw_text}'. Preserving recording in History for reprocessing.")
-            raw_text = "[No speech recognized]"
+            raw_text = NO_SPEECH_TEXT
             spoken_text = raw_text
         else:
             print(f"[*] Ignored empty recording or background noise (Raw text: '{raw_text}', duration: {dur_max:.2f}s)")
             return {"status": "ignored", "message": "Audio was empty or contained only background noise."}
-        
+
+    no_speech = raw_text == NO_SPEECH_TEXT
+    if no_speech:
+        # The recording is still saved to History below, but there is no text to work on.
+        dictation_format_style = "raw"
+        mode_style = ""
+        target_language = "none"
+        should_diarize = False
+
     word_count = len((spoken_text if snippet_expansions else raw_text).split())
     speaking_wpm = int((word_count / duration_seconds) * 60) if duration_seconds > 0 else 0
     engine_wpm = int((word_count / engine_time) * 60) if engine_time > 0 else 0
@@ -675,7 +690,7 @@ async def process_transcription(
     
     # Process commands if in librarian or code/architecture mode
     reconcile_data = None
-    if not speech_error and mode in ["librarian", "code", "architecture"]:
+    if not speech_error and not no_speech and mode in ["librarian", "code", "architecture"]:
         print(f"[*] Staging voice thought into Architecture Queue (mode: '{mode}', style: '{dictation_format_style}')...")
         branch_name = ""
         commit_sha = ""
@@ -1394,6 +1409,17 @@ async def process_transcription(
     if speech_error:
         # Without "text", so that the placeholder isn't pasted.
         return {"status": "error", "message": speech_error, "text": "", "mode": mode, "metrics_id": metrics_id}
+    if no_speech:
+        # Without "text", so that the placeholder isn't pasted. History keeps it.
+        return {
+            "status": "success",
+            "no_speech": True,
+            "message": "No speech recognized.",
+            "text": "",
+            "mode": mode,
+            "metrics_id": metrics_id,
+            "cloud_fallback": TranscribeService.last_cloud_fallback,
+        }
     return {
         "status": "success", 
         "metrics_id": metrics_id,

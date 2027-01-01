@@ -342,7 +342,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
           try {
             await navigator.clipboard.writeText(text);
           } catch {}
-        } else if (res && res.status === "ignored") {
+        } else if (res && (res.status === "ignored" || res.no_speech)) {
           setSandboxError("Audio was too quiet or background noise. Speak a sentence clearly into your mic!");
         } else if (res && res.status === "error") {
           setSandboxError(res.message || "Transcription failed. Please check your mic and try again.");
