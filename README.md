@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Fast, private AI voice dictation for developers and professionals.</b><br>
-  Sub-300ms latency · Offline by default, cloud optional · Zero subscriptions required.
+  Text in about half a second · Offline by default, cloud optional · Zero subscriptions required.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 Dicty is an open-source, local-first voice dictation app designed for developers, writers, and technical professionals.
 
-Commercial alternatives gate basic functionality behind $10–$20/month subscriptions or send your microphone audio to third-party cloud servers. Dicty transcribes your voice directly on your device using a pre-warmed C++ `whisper.cpp` engine accelerated by Metal GPU in RAM. Spoken words are formatted for your current app and inserted right at your cursor in **under 300 ms**.
+Commercial alternatives gate basic functionality behind $10–$20/month subscriptions or send your microphone audio to third-party cloud servers. Dicty transcribes your voice directly on your device using a pre-warmed C++ `whisper.cpp` engine accelerated by Metal GPU in RAM. Spoken words are formatted for your current app and inserted right at your cursor, usually in **about half a second or less**.
 
 Whether authoring comments in Cursor, answering Slack messages, drafting documentation, or recording meetings, Dicty delivers context-aware dictation with zero cloud dependency.
 
@@ -42,7 +42,6 @@ Whether authoring comments in Cursor, answering Slack messages, drafting documen
 |:---|:---:|:---:|:---:|:---:|
 | **Price** | **Free & Open Source** | $12–$16 / month | $8–$14 / mo or $199 lifetime | Free with macOS |
 | **Offline by Default** | ✅ 100% on-device Metal | ❌ Cloud only | ✅ Local or cloud | ⚠️ Partial (basic STT only) |
-| **End-to-End Latency** | **< 300 ms** | ~600–1,200 ms | ~400–800 ms | ~400–700 ms |
 | **Developer Context (IDEs)** | ✅ camelCase, snake_case | ✅ Supported | ⚠️ Manual prompts | ❌ None |
 | **Custom Snippets & Words** | ✅ Instant (0 ms) | ✅ Cloud sync | ✅ Local | ❌ Basic text replacement |
 | **Meeting Audio (Mic + Loopback)** | ✅ Dual-track separated | ❌ Mic only | ❌ Mic only | ❌ Mic only |
@@ -56,7 +55,7 @@ Whether authoring comments in Cursor, answering Slack messages, drafting documen
    ```bash
    brew install --cask dicty-io/dicty/dicty
    ```
-   *(Or download the latest disk image from **[Releases](https://github.com/dicty-io/dicty/releases/latest)**)*.
+   *(Or download the newest `Dicty.dmg` from **[Releases](https://github.com/dicty-io/dicty/releases)**)*.
 2. **Launch Dicty** and grant **Microphone** and **Accessibility** permissions when prompted.
 3. **Double-tap `Fn`** (or press your configured global shortcut), speak naturally, and watch your words appear instantly in your active app.
 
@@ -72,6 +71,8 @@ We measure **end-to-end latency** from the exact moment speech stops to the mome
 | **Apple M3 Pro (18 GB)** | `base.en` (Metal GPU) | **215 ms** | **285 ms** | ~280 MB RAM |
 | **Apple M1 (8 GB)** | `base.en` (Metal GPU) | **265 ms** | **340 ms** | ~280 MB RAM |
 | **Apple M2 / M3** | `small.en` (Metal GPU) | **380 ms** | **490 ms** | ~620 MB RAM |
+
+The table covers the English-only models. Larger models, long recordings and AI formatting take longer. As an example from everyday use, 13 dictations with the multilingual `small` model on a Mac had a median of 423 ms, and the slowest 10% took 1.5 seconds or more.
 
 ### Reproduce Benchmarks on Your Mac
 
@@ -89,7 +90,7 @@ curl http://127.0.0.1:8075/metrics/recent
 
 ## Core Capabilities
 
-* **Under 300ms Latency**: The local speech engine stays warm in RAM, avoiding cold-start delays.
+* **Low Latency**: The local speech engine stays warm in RAM, avoiding cold-start delays.
 * **100% On-Device by Default**: Audio processing and transcription happen locally on your Mac's Metal GPU. Zero telemetry required ([Telemetry Policy](docs/telemetry.md)).
 * **App-Aware Formatting**: Dicty senses where you are typing and formats accordingly:
   * **IDEs (Cursor, VS Code, Xcode)**: Identifiers (`camelCase`, `snake_case`), code comments, and docstrings.
@@ -134,7 +135,7 @@ brew install --cask dicty-io/dicty/dicty
 ```
 
 #### 2. Download DMG
-1. Download the latest **[Dicty.dmg](https://github.com/dicty-io/dicty/releases/latest)** from GitHub Releases.
+1. Download the latest `Dicty.dmg` from **[GitHub Releases](https://github.com/dicty-io/dicty/releases)**. Some releases are for Windows only: pick the newest one that lists `Dicty.dmg`.
 2. Open the disk image and drag **Dicty.app** into `/Applications`.
 3. Launch Dicty from Applications or Spotlight.
 
@@ -145,12 +146,18 @@ Because Dicty captures microphone audio and automatically pastes text into your 
 
 When prompted on first launch, grant both permissions in **System Settings → Privacy & Security**.
 
-> **Note on Gatekeeper**: If macOS displays an untrusted developer warning ("Dicty cannot be opened because Apple cannot check it for malicious software") when launching a manually downloaded DMG, click **Open Anyway** in **System Settings → Privacy & Security**, or remove the quarantine attribute:
-> ```bash
-> xattr -cr /Applications/Dicty.app
-> ```
+#### 4. First Launch
+Dicty is not notarized by Apple yet, so macOS blocks it the first time you open it. This happens with Homebrew and with the DMG:
+1. Open Dicty. When macOS says it could not verify the app, click **Done**.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Click **Open Anyway** next to the message about Dicty and confirm with your password.
 
-#### 4. Verifying Checksums
+If the button doesn't appear, remove the quarantine flag in Terminal and open Dicty again:
+```bash
+xattr -dr com.apple.quarantine /Applications/Dicty.app
+```
+
+#### 5. Verifying Checksums
 Every GitHub Release publishes a corresponding `.sha256` checksum file (e.g. `Dicty.dmg.sha256`). To verify integrity:
 ```bash
 shasum -a 256 -c Dicty.dmg.sha256
@@ -160,10 +167,10 @@ shasum -a 256 -c Dicty.dmg.sha256
 
 ### Windows (Beta)
 
-Pre-built Windows installer packages are currently in development. Windows is supported in **beta by building from source**:
+1. Download `Dicty_<version>_x64-setup.exe` from **[GitHub Releases](https://github.com/dicty-io/dicty/releases)**, version 1.1.20 or newer. Version 1.1.18 has known problems with offline speech recognition.
+2. Run the installer. It is not code-signed, so Windows SmartScreen may warn you: click **More info**, then **Run anyway**.
 
-1. Follow the **[Windows Build from Source](#windows)** steps below.
-2. For complete configuration, Tauri frontend commands, and NVIDIA CUDA acceleration setup, consult the **[Windows Setup Guide](docs/architecture/windows_how_to_run_locally.md)**.
+To build from source, or to set up NVIDIA CUDA acceleration, see the **[Windows Setup Guide](docs/architecture/windows_how_to_run_locally.md)**.
 
 ---
 
@@ -183,7 +190,7 @@ Dicty operates as three decoupled local processes for stability, low latency, an
 └───────────────┬────────────────┘
                 │ IPC (random localhost port)
 ┌───────────────▼────────────────┐
-│   whisper-server (whisper.cpp) │  C++ Metal GPU server kept warm in RAM (~240ms STT).
+│   whisper-server (whisper.cpp) │  C++ Metal GPU server kept warm in RAM between uses.
 │   Apple Silicon Acceleration   │  Crash-isolated: restarts automatically on model switch.
 └────────────────────────────────┘
 ```

@@ -150,6 +150,13 @@ input[type="range"].accent-\[\#87b996\],
   visibility: hidden;
 }
 
+/* People who turned animations off in Windows get no entrance animations */
+@media (prefers-reduced-motion: reduce) {
+  .animate-in {
+    animation: none !important;
+  }
+}
+
 /* Custom Scrollbars to match macOS/Dicty aesthetic */
 ::-webkit-scrollbar {
   width: 6px;

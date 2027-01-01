@@ -816,6 +816,7 @@ struct ShortcutTestView: View {
     @EnvironmentObject var engineClient: EngineClient
     @Binding var currentStep: Int
     @State private var textBuffer: String = ""
+    @State private var clipboardCountBeforeResult = NSPasteboard.general.changeCount
     
     private var samplePromptText: String {
         let lang = engineClient.transcriptionLanguage
@@ -976,7 +977,11 @@ struct ShortcutTestView: View {
             }
             .frame(height: 180)
             .onChange(of: engineClient.isProcessing) { isProcessing in
-                if !isProcessing && !engineClient.isRecording {
+                if isProcessing {
+                    clipboardCountBeforeResult = NSPasteboard.general.changeCount
+                } else if !engineClient.isRecording,
+                          NSPasteboard.general.changeCount != clipboardCountBeforeResult {
+                    // Unchanged means no speech was recognized: don't show what was copied before.
                     // When processing finishes, Dicty puts the result on the clipboard.
                     // Instead of relying on Cmd+V (which requires strict focus), we just read it directly!
                     if let text = NSPasteboard.general.string(forType: .string) {
