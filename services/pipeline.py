@@ -72,6 +72,15 @@ def _resolve_correction_model(model: str) -> str:
     return m
 
 
+# The key OpenRouter refused last. It is not tried again, as each try costs the user time.
+_refused_correction_key = ""
+
+
+def _is_dicty_token(key: str) -> bool:
+    """Clients send the Dicty Cloud login as the key. It is a JWT, unlike OpenRouter's keys."""
+    return key.startswith("eyJ") and key.count(".") == 2
+
+
 async def apply_self_correction(
     text: str,
     llm_provider: str = "openrouter",
@@ -92,6 +101,7 @@ async def apply_self_correction(
     - openai/gpt-4o (~800ms)
     - google/gemini-4-argon (~1000ms, frontier)
     Avoid: old models, large models (70B+), local models (llama.cpp), or reasoning models (o1, o3)."""
+    global _refused_correction_key
     if not text or len(text.strip()) < 4:
         return text
     
@@ -125,6 +135,12 @@ Output:"""
         if not api_key_to_use:
             print("[!] Self-correction skipped: no API key configured")
             return text
+        if _is_dicty_token(api_key_to_use):
+            print("[!] Self-correction skipped: it needs an OpenRouter key, not the Dicty Cloud login")
+            return text
+        if api_key_to_use == _refused_correction_key:
+            print("[!] Self-correction skipped: OpenRouter refused this key before")
+            return text
 
         url = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -154,6 +170,8 @@ Output:"""
 
         async with shared_http_client() as client:
             resp = await client.post(url, json=payload, headers=headers, timeout=10.0)
+            if resp.status_code == 401:
+                _refused_correction_key = api_key_to_use
             resp.raise_for_status()
             llm_response = resp.json()
 

@@ -145,7 +145,8 @@ pub fn set_foreground_app_override(app_id: String, app_name: String) -> Result<(
     Ok(())
 }
 
-pub fn restore_foreground_window() {
+/// Brings the target window to the front. Returns whether another window was there.
+pub fn restore_foreground_window() -> bool {
     #[cfg(target_os = "windows")]
     {
         let raw = TARGET_HWND.load(std::sync::atomic::Ordering::SeqCst);
@@ -154,10 +155,12 @@ pub fn restore_foreground_window() {
                 let hwnd = windows::Win32::Foundation::HWND(raw as *mut std::ffi::c_void);
                 if windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != hwnd {
                     let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+                    return true;
                 }
             }
         }
     }
+    false
 }
 
 /// Copies the given text to the OS clipboard with retries in case clipboard is locked by another process
@@ -411,10 +414,10 @@ pub async fn simulate_paste() -> Result<(), String> {
         };
 
         wait_for_modifiers_released().await;
-        restore_foreground_window();
-
-        // Sleep briefly to let the target application regain key focus
-        tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+        // The app needs a moment to take the key focus back. Usually it never lost it.
+        if restore_foreground_window() {
+            tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
+        }
 
         unsafe {
             let vk_v = VIRTUAL_KEY(0x56); // 'V' key
