@@ -3,6 +3,7 @@ import asyncio
 import cloud_streaming as cloud_streaming_mod
 import engine_auth
 import local_llm
+import local_streaming
 import numpy as np
 import os
 import re
@@ -174,6 +175,17 @@ async def start_recording(device_id: int = None, language: str = "auto", is_mute
                 print(f"[*] Cloud streaming active: {session.label}")
         except Exception as stream_err:
             print(f"[!] Cloud streaming unavailable, will use batch: {stream_err}")
+    # Local model on an NVIDIA card (Windows): the same, without a cloud.
+    if not is_cloud_model and sys.platform == "win32" and recorder.is_recording and mode not in ("meeting", "focused_meeting") and not translate_to_english:
+        try:
+            session = local_streaming.create_session(
+                active_model_id, getattr(recorder, "actual_sample_rate", 16000), language=language,
+                prompt=", ".join(words[:25]) if custom_prompt_str else "")
+            if session is not None:
+                recorder.attach_stream_session(session)
+                streaming = session.label
+        except Exception as stream_err:
+            print(f"[!] Transcribing while speaking is unavailable: {stream_err}")
     telemetry.track("recording_started", {
         "language": language,
         "device_id": device_id,
@@ -442,7 +454,8 @@ async def stop_recording(
         
         streamed_provider = None
         if stream_session is not None:
-            if is_meeting_mode or translate_bool:
+            is_other_model = isinstance(stream_session, local_streaming.LocalLiveSession) and stream_session.model_id != active_model_id
+            if is_meeting_mode or translate_bool or is_other_model:
                 stream_session.abort()
             else:
                 set_status("Finalizing live transcription...")

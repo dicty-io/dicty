@@ -137,7 +137,10 @@ class AudioRecorder:
                     self.full_audio_history.append(indata)
                     self.active_streaming_buffer.append(indata)
                     
-                    audio_data_float = np.concatenate(self.active_streaming_buffer, axis=0)
+                    # Only VAD streaming needs the whole buffer. Joining it for every chunk gets
+                    # slower with each second of the recording, until this thread falls behind.
+                    if self.use_vad_streaming:
+                        audio_data_float = np.concatenate(self.active_streaming_buffer, axis=0)
                     
                     # Inside the lock so attach_stream_session() can't double-feed a chunk
                     if self.stream_session is not None:
@@ -145,6 +148,9 @@ class AudioRecorder:
                             self.stream_session.feed(indata)
                         except Exception as feed_err:
                             print(f"[!] Cloud stream feed error: {feed_err}")
+                
+                if not self.use_vad_streaming:
+                    continue
                 
                 actual_sr = getattr(self, 'actual_sample_rate', 16000)
                 sr_ratio = 16000.0 / actual_sr if actual_sr else 1.0
@@ -479,6 +485,13 @@ class AudioRecorder:
         return session
 
     def _is_whisper_server_available(self) -> bool:
+        if sys.platform == "win32":
+            # Windows doesn't refuse a connection to a closed port at once, so asking a server
+            # that isn't there would use up the whole timeout after every dictation.
+            from services import whisper_server
+            process = whisper_server.whisper_server_process
+            if process is None or process.poll() is not None:
+                return False
         try:
             r = requests.get(local_whisper.HEALTH_URL, timeout=0.1)
             return r.status_code == 200

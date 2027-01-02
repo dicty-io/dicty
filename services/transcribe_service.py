@@ -250,6 +250,23 @@ def load_faster_whisper(model_size: str):
         print(f"[+] Loaded faster-whisper model '{model_size}' on {device.upper()} ({compute_type}).")
         return model
 
+def loaded_faster_whisper(model_size: str):
+    """The model if it is loaded already, else None."""
+    return _faster_whisper_cache.get(model_size)
+
+def faster_whisper_options(prompt_str: str = "", language: str = "auto") -> dict:
+    options = {
+        "beam_size": 5, # Greedy (1) was measured to drop phrases on long dictations; keep beam search
+        "vad_filter": True,
+        "vad_parameters": dict(min_silence_duration_ms=350),
+        "condition_on_previous_text": False,
+    }
+    if prompt_str:
+        options["initial_prompt"] = prompt_str
+    if language != "auto":
+        options["language"] = language
+    return options
+
 def _device_of(model) -> str:
     return str(getattr(getattr(model, "model", None), "device", "cpu"))
 
@@ -896,16 +913,7 @@ class TranscribeService:
 
         model = load_faster_whisper(model_size)
 
-        kwargs = {
-            "beam_size": 5, # Greedy (1) was measured to drop phrases on long dictations; keep beam search
-            "vad_filter": True,
-            "vad_parameters": dict(min_silence_duration_ms=350),
-            "condition_on_previous_text": False,
-        }
-        if prompt_str:
-            kwargs["initial_prompt"] = prompt_str
-        if language != "auto":
-            kwargs["language"] = language
+        kwargs = faster_whisper_options(prompt_str, language)
         if translate_to_english:
             kwargs["task"] = "translate"
 
