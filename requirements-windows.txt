@@ -4,6 +4,8 @@ av>=18.1.1,<19.0.0
 faster-whisper==1.2.1
 ctranslate2==4.9.0
 onnxruntime>=1.32.0,<2.0.0
+# Runs the GigaAM speech model.
+onnx-asr==0.14.0
 nvidia-cublas-cu12>=12.9.2.10,<12.9.3
 pyinstaller
 cmake

@@ -120,8 +120,8 @@ export const engineApi = {
     return res.json();
   },
 
-  async cancelDownload() {
-    const res = await engineFetch(`/models/download/cancel`, { method: "POST" });
+  async cancelDownload(modelId: string) {
+    const res = await engineFetch(`/models/download/cancel?model_id=${encodeURIComponent(modelId)}`, { method: "POST" });
     return res.json();
   },
 

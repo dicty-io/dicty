@@ -318,6 +318,19 @@
       "description": "Blazing-fast cloud speech recognition powered by Nvidia Parakeet architecture."
     },
     {
+      "id": "gigaam-v4",
+      "name": "GigaAM v4",
+      "size": "253 MB",
+      "speed": 1.0,
+      "accuracy": 0.95,
+      "url": "",
+      "platforms": [
+        "win32"
+      ],
+      "description": "Russian and English only, also mixed in one sentence. Runs on the processor, so it needs no NVIDIA card. Made by Sber, MIT licence. Dicty uses an installed Whisper model for other languages and for translation.",
+      "is_cloud": false
+    },
+    {
       "id": "tiny.en",
       "name": "Nano",
       "size": "31 MB",

@@ -268,6 +268,8 @@ export interface SpeechRecognitionModelOption {
 }
 
 export const ALL_SPEECH_RECOGNITION_MODELS: SpeechRecognitionModelOption[] = [
+  // Windows only: Russian and English on the processor
+  { id: "gigaam-v4", name: "GigaAM v4 (RU, EN)", size: "253 MB", isCloud: false, desc: "Fast and accurate for Russian and English, also mixed. Needs no NVIDIA card. Made by Sber, MIT licence." },
   // Local Whisper Models
   { id: "tiny.en", name: "Nano (EN)", size: "75 MB", isCloud: false, desc: "Ultra-fast, lightweight English model with minimal memory footprint." },
   { id: "tiny", name: "Nano (Multilingual)", size: "75 MB", isCloud: false, desc: "Ultra-fast, lightweight multilingual model for resource-constrained systems." },

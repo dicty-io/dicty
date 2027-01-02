@@ -7,6 +7,7 @@ import sys
 import platform
 
 from dicty_paths import get_user_data_dir
+import gigaam
 
 def get_resource_path(relative_path):
     if getattr(sys, 'frozen', False):
@@ -99,6 +100,7 @@ FALLBACK_MODELS = [
     {"id": "deepgram/nova-3", "name": "Nova 3", "size": "Cloud", "speed": 1.0, "accuracy": 0.82, "url": "", "is_cloud": True, "description": "High-accuracy, lowest-latency real-time cloud speech-to-text model powered by Deepgram."},
     {"id": "openai/whisper-1", "name": "Cloud Whisper 1", "size": "Cloud", "speed": 1.0, "accuracy": 0.99, "url": "", "is_cloud": True, "description": "Official OpenAI Whisper cloud API for ultra-high accuracy speech recognition across all languages."},
     {"id": "nvidia/parakeet-tdt-0.6b-v3", "name": "Nvidia Parakeet", "size": "Cloud", "speed": 1.0, "accuracy": 0.98, "url": "", "is_cloud": True, "description": "Blazing-fast cloud speech recognition powered by Nvidia Parakeet architecture."},
+    {"id": "gigaam-v4", "name": "GigaAM v4", "size": "253 MB", "speed": 1.0, "accuracy": 0.95, "url": "", "platforms": ["win32"], "description": "Russian and English only, also mixed in one sentence. Runs on the processor, so it needs no NVIDIA card. Made by Sber, MIT licence. Dicty uses an installed Whisper model for other languages and for translation.", "is_cloud": False},
     {"id": "tiny.en", "name": "Nano", "size": "31 MB", "speed": 1.0, "accuracy": 0.4, "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin", "description": "Ultra-fast, lightweight English model with minimal memory footprint.", "is_cloud": False},
     {"id": "tiny", "name": "Nano", "size": "31 MB", "speed": 1.0, "accuracy": 0.4, "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin", "description": "Ultra-fast, lightweight multilingual model for resource-constrained systems.", "is_cloud": False},
     {"id": "base.en", "name": "Base", "size": "57 MB", "speed": 0.8, "accuracy": 0.6, "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin", "description": "Fast, reliable baseline model for everyday clear English speech.", "is_cloud": False},
@@ -154,6 +156,7 @@ class ModelManager:
                     
         if not models:
             models = list(FALLBACK_MODELS)
+        models = [m for m in models if sys.platform in m.get("platforms", [sys.platform])]
 
         # Detect user-placed custom model files in MODELS_DIR
         try:
@@ -249,6 +252,9 @@ class ModelManager:
         for m in models:
             if m["id"] == model_id and m.get("is_cloud", False):
                 return True
+
+        if model_id == gigaam.MODEL_ID:
+            return gigaam.is_downloaded(MODELS_DIR)
 
         # 2. Check local text models catalog filenames
         if model_id in LOCAL_TEXT_MODEL_FILES:
@@ -458,6 +464,8 @@ class ModelManager:
             return None
 
     def get_model_quality(self, model_id: str) -> str:
+        if model_id == gigaam.MODEL_ID:
+            return "int8"  # the only version Dicty offers
         actual = self.detect_file_quality(model_id)
         if actual:
             return actual
@@ -556,6 +564,10 @@ class ModelManager:
     def _download_worker(self, model_data, quality, on_progress, on_complete):
         model_id = model_data["id"]
         url = model_data.get("url", "")
+
+        if model_id == gigaam.MODEL_ID:
+            self._download_gigaam(on_progress, on_complete)
+            return
 
         # On Windows or systems using faster-whisper, download CTranslate2 weights to Hugging Face cache
         is_windows = platform.system() == "Windows"
@@ -832,6 +844,32 @@ class ModelManager:
             if on_complete:
                 on_complete(model_id, False)
 
+    def _download_gigaam(self, on_progress, on_complete):
+        model_id = gigaam.MODEL_ID
+
+        def report(percent):
+            self.download_progress[model_id] = percent
+            if on_progress:
+                on_progress(model_id, percent)
+
+        try:
+            success = gigaam.download(MODELS_DIR, report, lambda: model_id in self.cancelled_downloads)
+        except Exception as e:
+            print(f"[!] Download failed for {model_id}: {e}")
+            success = False
+        self.cancelled_downloads.discard(model_id)
+        self.downloading.discard(model_id)
+        self.download_progress[model_id] = 100.0 if success else -1.0
+        if success:
+            if not self.is_model_downloaded(self.get_active_model()):
+                self.set_active_model(model_id)
+            if self.get_active_model() == model_id:
+                # Ready for the first dictation, like the other models.
+                from transcribe_service import prewarm_faster_whisper
+                threading.Thread(target=prewarm_faster_whisper, args=(model_id,), daemon=True).start()
+        if on_complete:
+            on_complete(model_id, success)
+
     def delete_model(self, model_id: str) -> bool:
         was_active = (model_id == self.get_active_model())
         deleted = False
@@ -866,6 +904,14 @@ class ModelManager:
                                 print(f"[!] Error deleting model file {full_path}: {e}")
         except Exception as e:
             print(f"[!] Error listing models directory during delete: {e}")
+
+        if model_id == gigaam.MODEL_ID:
+            gigaam.unload()
+            folder = gigaam.model_dir(MODELS_DIR)
+            if os.path.isdir(folder):
+                import shutil
+                shutil.rmtree(folder, ignore_errors=True)
+                deleted = not os.path.isdir(folder)
 
         # 2. Delete faster-whisper HF cache if present
         try:

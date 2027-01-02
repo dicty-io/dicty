@@ -1,5 +1,6 @@
 """
-Local transcription while the user is still speaking (faster-whisper on an NVIDIA card).
+Local transcription while the user is still speaking (faster-whisper on an NVIDIA card, or
+GigaAM on the CPU).
 
 Whisper needs about 0.3 to 2 s for a dictation, depending on its length. Done after the stop,
 all of that is a wait. Here the work happens during the recording:
@@ -24,6 +25,7 @@ from typing import List, Optional
 
 import numpy as np
 
+import gigaam
 import transcribe_service as ts
 from cloud_streaming import TARGET_SR, StreamSession, _resample_to_16k
 from transcript_join import join_transcript_parts
@@ -42,14 +44,14 @@ class LocalLiveSession(StreamSession):
     LANGUAGE_AFTER_S = 3.0     # of speech
     SURE_LANGUAGE = 0.9
 
-    def __init__(self, model, model_id: str, model_size: str, sample_rate: int, *, language: str = "auto", prompt: str = ""):
+    def __init__(self, model, model_id: str, model_size: str, sample_rate: int, *, language: str = "auto", prompt: str = "", label: str = ""):
         self.model = model
         self.model_id = model_id
         self.sample_rate = int(sample_rate)
         self.language = language
         self.prompt = prompt
         # The same label as for a whole recording: it is the same model.
-        self.label = f"faster-whisper ({model_size})"
+        self.label = label or f"faster-whisper ({model_size})"
         self._lock = threading.Lock()
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="local-live")
         self._frame = max(1, int(self.FRAME_S * self.sample_rate))
@@ -201,7 +203,15 @@ class LocalLiveSession(StreamSession):
 def create_session(model_id: str, sample_rate: int, *, language: str, prompt: str) -> Optional[LocalLiveSession]:
     """A session if the selected model is ready on the graphics card, else None.
 
-    On the CPU the model can fall behind the user, and would then make the wait longer."""
+    On the CPU Whisper can fall behind the user, and would then make the wait longer. GigaAM
+    needs about 0.03 s there for a second of speech, so it always keeps up."""
+    if model_id == gigaam.MODEL_ID:
+        model = gigaam.live_model(language)
+        if model is None:
+            return None
+        # It has no language setting, so there is nothing to detect.
+        return LocalLiveSession(model, model_id, model_id, sample_rate,
+                                language="ru" if language == "auto" else language, label="GigaAM v4")
     size = ts.resolve_faster_whisper_model_name(model_id, language)
     model = ts.loaded_faster_whisper(size)
     if model is None or ts._device_of(model) != "cuda":

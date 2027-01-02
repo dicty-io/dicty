@@ -1,3 +1,4 @@
+import gigaam
 import local_whisper
 import os
 import platform
@@ -21,6 +22,8 @@ def get_whisper_server_cmd():
     
     mm = ModelManager()
     active_model_id = mm.get_active_model()
+    if active_model_id == gigaam.MODEL_ID:
+        return None
     models = mm.get_available_models()
     active_model_dict = next((m for m in models if m["id"] == active_model_id), None)
     is_cloud_model = bool((active_model_dict and active_model_dict.get("is_cloud", False)) or ("/" in active_model_id) or active_model_id in ["whisper-1", "deepgram/nova-3"])

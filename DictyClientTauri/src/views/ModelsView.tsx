@@ -149,10 +149,25 @@ export interface DictyModel {
   description?: string;
   supports_translation?: boolean;
   quantization?: string;
+  /// The model comes in this one version only, so there is nothing to choose.
+  fixed_quality?: string;
 }
 
 // ALL models from models_config.json matching macOS DictyClient 1:1
 const ALL_MODELS: DictyModel[] = [
+  // Windows only: Russian and English on the processor (ONNX Runtime).
+  {
+    id: "gigaam-v4",
+    name: "GigaAM v4",
+    size: "253 MB",
+    speed: 1.0,
+    accuracy: 0.95,
+    is_cloud: false,
+    category: "voice",
+    is_downloaded: false,
+    fixed_quality: "INT8",
+    description: "Russian and English only, also mixed in one sentence. Runs on the processor, so it needs no NVIDIA card. Made by Sber, MIT licence. Dicty uses an installed Whisper model for other languages and for translation.",
+  },
   // --- Section 1: Local Voice Recognition Models (Whisper.cpp) ---
   {
     id: "tiny.en",
@@ -576,6 +591,16 @@ export function getModelLanguage(model: DictyModel): ModelLanguageInfo {
     };
   }
 
+  if (model.id === "gigaam-v4") {
+    return {
+      type: "specialized",
+      label: "Russian, English",
+      badge: "RU",
+      tooltip: "Recognises Russian and English, also mixed. Other languages use an installed Whisper model.",
+      langCode: "RU",
+    };
+  }
+
   if (model.id.endsWith(".en") || model.id === "distil-large-v3") {
     return {
       type: "english",
@@ -817,7 +842,7 @@ export const ModelsView: React.FC = () => {
   const handleCancelDownload = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      await engineApi.cancelDownload();
+      await engineApi.cancelDownload(id);
     } catch {}
     setDownloadingIds((prev) => {
       const next = new Map(prev);
@@ -1069,6 +1094,11 @@ export const ModelsView: React.FC = () => {
                 <Cloud className="w-3 h-3 text-sky-400" />
                 <span className="text-sky-300">Cloud</span>
               </div>
+            ) : model.fixed_quality ? (
+              <span className="flex items-center gap-1 px-1.5 py-0.5 font-mono font-semibold text-white/60">
+                <HardDrive className="w-2.5 h-2.5 opacity-70" />
+                {model.fixed_quality}
+              </span>
             ) : (
               /* Interactive Quantization Selector Dropdown */
               <div className="relative" onClick={(e) => e.stopPropagation()}>
@@ -1181,7 +1211,9 @@ export const ModelsView: React.FC = () => {
                   isActive ? "text-amber-400 hover:text-amber-300" : "text-white/30 hover:text-emerald-400"
                 }`}
                 title={
-                  isActive
+                  model.fixed_quality
+                    ? `Download (${model.size})`
+                    : isActive
                     ? `Active model not yet downloaded to local folder. Click to download (${calculateEstimatedSize(model.size, currentQuality)})`
                     : `Download in ${currentQuality.toUpperCase().replace("_0", "")} (${calculateEstimatedSize(model.size, currentQuality)})`
                 }
@@ -1193,7 +1225,34 @@ export const ModelsView: React.FC = () => {
         </div>
 
         {/* Expandable Quantization & Quality Selection Panel when Model is Selected */}
-        {isSelected && !model.is_cloud && (
+        {isSelected && !model.is_cloud && model.fixed_quality && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mx-2 mb-2 p-3.5 rounded-xl bg-white/[0.03] border border-[#5D6658]/40 flex items-center justify-between gap-3 animate-fadeIn shadow-lg shadow-black/40"
+          >
+            <p className="text-[11px] text-white/60 leading-snug">{model.description}</p>
+            {isDownloading ? (
+              <button
+                onClick={(e) => handleCancelDownload(model.id, e)}
+                className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-red-500/20 text-red-300 text-xs font-medium hover:bg-red-500/30"
+              >
+                Cancel ({progress}%)
+              </button>
+            ) : model.is_downloaded ? (
+              <span className="flex-shrink-0 text-xs text-emerald-400 font-medium flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" /> Ready Offline
+              </span>
+            ) : (
+              <button
+                onClick={(e) => handleDownload(model.id, e)}
+                className="flex-shrink-0 px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#5D6658] to-[#278C40] hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5"
+              >
+                <ArrowDownCircle className="w-3.5 h-3.5" /> Download ({model.size})
+              </button>
+            )}
+          </div>
+        )}
+        {isSelected && !model.is_cloud && !model.fixed_quality && (
           <div
             onClick={(e) => e.stopPropagation()}
             className="mx-2 mb-2 p-3.5 rounded-xl bg-white/[0.03] border border-[#5D6658]/40 space-y-3 animate-fadeIn shadow-lg shadow-black/40"
@@ -1857,6 +1916,11 @@ export const ModelsView: React.FC = () => {
                     <span>Cloud Processing (Zero Local RAM Required)</span>
                   </span>
                   <span className="font-mono font-bold text-white">Cloud</span>
+                </div>
+              ) : inspectedModel.fixed_quality ? (
+                <div className="flex items-center justify-between text-white/80 bg-black/30 p-2.5 rounded-xl border border-white/10">
+                  <span>One version for all computers ({inspectedModel.fixed_quality})</span>
+                  <span className="font-mono font-bold text-white">{inspectedModel.size}</span>
                 </div>
               ) : (
                 <div className="space-y-2">

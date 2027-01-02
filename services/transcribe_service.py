@@ -11,6 +11,7 @@ import shutil
 import multiprocessing
 import threading
 from typing import Optional
+import gigaam
 from urllib.parse import quote_plus
 from transcript_join import join_transcript_parts, normalize_whisper_text
 
@@ -277,9 +278,14 @@ def _is_cuda_error(error: Exception) -> bool:
 def prewarm_faster_whisper(target_model: str = None):
     """
     Loads the faster-whisper model and runs it once on silence, so that the first real
-    dictation doesn't wait for it.
+    dictation doesn't wait for it. Loads GigaAM instead if that is the model.
     """
     try:
+        from model_manager import ModelManager
+        if (target_model or ModelManager().get_active_model()) == gigaam.MODEL_ID:
+            gigaam.load()
+            return
+        gigaam.unload()
         # An English-only model was downloaded as such, so it must not become the multilingual one.
         language = "en" if (target_model or "").endswith(".en") else "auto"
         model_size = resolve_faster_whisper_model_name(target_model, language)
@@ -453,6 +459,19 @@ def local_fallback_model(mm=None):
         if path and os.path.exists(path) and not path.endswith(".gguf"):
             return candidate, path
     return None, None
+
+
+def whisper_instead_of_gigaam(mm, language: str = "auto") -> str:
+    """The installed Whisper model for what GigaAM can't do, or "" if there is none."""
+    candidates = LOCAL_FALLBACK_MODELS + ("large-v3-turbo",)
+    if language == "en":
+        candidates += ("small.en", "base.en", "tiny.en", "medium.en", "distil-large-v3")
+    # The ones in faster-whisper's format first: the others would have to be downloaded for it.
+    for is_installed in (mm._is_hf_cached, mm.get_model_file_path):
+        for candidate in candidates:
+            if is_installed(candidate):
+                return candidate
+    return ""
 
 
 def cloud_unavailable_reason(model_id: str, provider: str = "", openai_api_key: str = "",
@@ -958,6 +977,28 @@ class TranscribeService:
         print(f"[*] faster-whisper transcribed audio in {self.last_whisper_ms:.1f}ms [{self.last_provider}, {self.last_device}]")
         return result_text
 
+    def transcribe_gigaam(self, audio_path: str, with_timestamps: bool = False) -> str:
+        cancel_event = threading.Event()
+        with self._proc_lock:
+            self._cancelled_invocations.add(cancel_event)
+        try:
+            gigaam.load()
+            started = time.perf_counter()
+            lines = gigaam.transcribe(gigaam.read_audio(audio_path), cancel_event.is_set)
+            if cancel_event.is_set():
+                raise asyncio.CancelledError("Transcription was cancelled.")
+        finally:
+            with self._proc_lock:
+                self._cancelled_invocations.discard(cancel_event)
+        self.last_whisper_ms = TranscribeService.last_whisper_ms = (time.perf_counter() - started) * 1000.0
+        self.last_provider = TranscribeService.last_provider = "GigaAM v4"
+        TranscribeService.last_device = "cpu"
+        print(f"[*] GigaAM v4 transcribed audio in {self.last_whisper_ms:.1f}ms")
+        if not with_timestamps:
+            return " ".join(line.text for line in lines)
+        clock = lambda seconds: f"{int(seconds) // 60:02d}:{int(seconds) % 60:02d}"
+        return "\n".join(f"[{clock(line.start)} - {clock(line.end)}] {line.text}" for line in lines)
+
     def transcribe_local_python(self, audio_path: str, prompt_str: str = "", language: str = "auto", translate_to_english: bool = False, enable_auto_completion: bool = False) -> str:
         """
         Attempts to transcribe using standard Python 'openai-whisper' package.
@@ -1353,6 +1394,27 @@ class TranscribeService:
         from model_manager import ModelManager
         mm = ModelManager()
         active_model_id = (model_name or "").strip() or mm.get_active_model()
+        TranscribeService.last_cloud_fallback = None
+        TranscribeService.last_error = ""
+        if active_model_id == gigaam.MODEL_ID:
+            failure = ""
+            if gigaam.can_handle(language, translate_to_english):
+                try:
+                    text = await asyncio.to_thread(self.transcribe_gigaam, audio_path, with_timestamps)
+                    self.last_model_id = TranscribeService.last_model_id = gigaam.MODEL_ID
+                    self.last_model_name = TranscribeService.last_model_name = "GigaAM v4"
+                    return postprocess_transcript(text, vocab_data, keep_timestamps=with_timestamps)
+                except Exception as e:
+                    print(f"[!] GigaAM failed: {e}")
+                    failure = f"GigaAM v4 failed: {e}"
+            active_model_id = whisper_instead_of_gigaam(mm, language)
+            if not active_model_id:
+                TranscribeService.last_error = failure or (
+                    "GigaAM v4 can't translate. Download a Whisper model in Models for that." if translate_to_english else
+                    "GigaAM v4 knows only Russian and English. Download a Whisper model in Models for other languages.")
+                print(f"[-] {TranscribeService.last_error}")
+                return ""
+            print(f"[*] Using '{active_model_id}' instead of GigaAM v4.")
         self.active_model_id = active_model_id
         local_path = mm.get_model_file_path(active_model_id)
         if local_path and os.path.exists(local_path):
@@ -1419,7 +1481,6 @@ class TranscribeService:
             import importlib.util
             can_faster = importlib.util.find_spec("faster_whisper") is not None
             can_python = importlib.util.find_spec("whisper") is not None
-            import asyncio
 
             transcription_done = False
             failure = "No speech engine is available on this computer."

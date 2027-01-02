@@ -41,10 +41,12 @@ for binary_name in ('whisper-cli', 'whisper-server'):
 
 datas = whisper_datas + [('models_config.json', '.'), ('telemetry_config.json', '.'), ('.env.example', '.env')]
 binaries = []
-hiddenimports = ['passlib.handlers.bcrypt', 'uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvicorn.protocols', 'uvicorn.protocols.http', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets', 'uvicorn.protocols.websockets.auto', 'websockets', 'websockets.legacy.client', 'cloud_streaming', 'local_streaming', 'transcript_join', 'dicty_paths', 'engine_auth', 'uvicorn.lifespan', 'uvicorn.lifespan.on', 'uvicorn.lifespan.off', 'fastapi', 'starlette', 'anyio', 'pydantic', 'pydantic.fields', 'pydantic.main', 'multipart', 'email_validator', 'passlib.handlers.bcrypt', 'scipy', 'scipy.signal', 'prompts', 'llm_service', 'transcribe_service', 'model_manager', 'audio_recorder', 'agent_service', 'notion_service', 'queue_manager', 'pending_manager', 'auth', 'update_manager', 'telemetry_service', 'db', 'git_service', 'github_service', 'gitlab_service', 'bitbucket_service', 'linear_service', 'confluence_service', 'obsidian_service', 'hub_service', 'tts_service', 'silero_service', 'piper_service', 'dictation_metrics', 'local_whisper', 'local_llm', 'snippet_service', 'meeting_dialogue', 'modes_service', 'style_rules', 'local_corrections', 'typing_extensions', 'pickletools', '_compat_pickle', 'app_rules', 'app_rules_defaults']
+hiddenimports = ['passlib.handlers.bcrypt', 'uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvicorn.protocols', 'uvicorn.protocols.http', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets', 'uvicorn.protocols.websockets.auto', 'websockets', 'websockets.legacy.client', 'cloud_streaming', 'local_streaming', 'gigaam', 'transcript_join', 'dicty_paths', 'engine_auth', 'uvicorn.lifespan', 'uvicorn.lifespan.on', 'uvicorn.lifespan.off', 'fastapi', 'starlette', 'anyio', 'pydantic', 'pydantic.fields', 'pydantic.main', 'multipart', 'email_validator', 'passlib.handlers.bcrypt', 'scipy', 'scipy.signal', 'prompts', 'llm_service', 'transcribe_service', 'model_manager', 'audio_recorder', 'agent_service', 'notion_service', 'queue_manager', 'pending_manager', 'auth', 'update_manager', 'telemetry_service', 'db', 'git_service', 'github_service', 'gitlab_service', 'bitbucket_service', 'linear_service', 'confluence_service', 'obsidian_service', 'hub_service', 'tts_service', 'silero_service', 'piper_service', 'dictation_metrics', 'local_whisper', 'local_llm', 'snippet_service', 'meeting_dialogue', 'modes_service', 'style_rules', 'local_corrections', 'typing_extensions', 'pickletools', '_compat_pickle', 'app_rules', 'app_rules_defaults']
 # The speech detection model. Without it every transcription with faster-whisper fails.
 # Only the Windows requirements install faster-whisper; elsewhere this is empty.
 datas += collect_data_files('faster_whisper')
+# What turns sound into the input of GigaAM. Only the Windows requirements install it.
+datas += collect_data_files('onnx_asr')
 # Loaded by name when the graphics card is used.
 binaries += collect_dynamic_libs('ctranslate2')
 # How words are pronounced. Without it Piper ends the whole engine at the first word.
@@ -70,7 +72,7 @@ if sys.platform == 'win32':
         if needed:
             raise SystemExit(f"[-] {program} needs {', '.join(needed)}, which not every PC has. Build it with scripts\\windows\\compile_whisper.bat.")
     packed = {os.path.basename(entry[0]) for entry in datas + binaries}
-    missing = {'silero_vad_v6.onnx', 'phontab', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudnn64_9.dll'} - packed
+    missing = {'silero_vad_v6.onnx', 'gigaam_v4.onnx', 'phontab', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cudnn64_9.dll'} - packed
     if missing:
         raise SystemExit(f"[-] Not found: {', '.join(sorted(missing))}. Install requirements-windows.txt first.")
 tmp_ret = collect_all('onnxruntime')
